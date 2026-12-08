@@ -11,6 +11,7 @@
 - alpha4 bridge 已改用原生 WebServer admission；真机 `/dsh-go/v1/inventory` 认证后 200，匿名 401。
 - 已生成可恢复的 alpha4 base bundle：`rootfs-arm64-v8a.tar.xz` 222,167,604 字节，SHA-256 `eb0d0b33fa15576b73110e718046e74f7e9eeb7df9d4c3319a6bdf860eb27621`。
 - 最终 debug APK：`DSH-Go-Root-1.7.0-12081519-arm64-debug-alpha4.apk`，SHA-256 `a131cf015cc8b6537785a6d6a16f7ddcd93ec1163878df3cd9ff1fe486eed04c`。
+- 最终 APK 已 `pm install -r` 安装到 `.rootdev`（19:18）；真机 direct-chroot 启动、模型列表与旧对话列表均验证通过。
 - 旧完整 profile 保留为 `profiles/web.full-rc1`；测试 profile 移除 media/office 与第三方插件，避免首启混入多个不兼容变量。
 
 ## 破坏性改动与处理
