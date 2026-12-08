@@ -3209,6 +3209,18 @@
           "before": "a1ad048cbbb7caefe5471c583f076aa8e393f534efbc5b11b625308096efdace"
         }
       }
+    },
+    "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-direct-guest-paths.diff": {
+      "0.2.2-rc.1": {
+        "node_modules/@deepseek-ai/dsh-host-directory-picker-browse/lib/index.js": {
+          "after": "2966215882b95b9805a25863e4c1c776f24d79f7086cd3770731b11181f0e1c3",
+          "before": "20d82ef343a4ee06f1ace8d56521b3e6c7cbbf52816acf056e9977839d31c54b"
+        },
+        "node_modules/@deepseek-ai/dsh-workspace/lib/index.js": {
+          "after": "6178cb311018d0bf4b5fc906248a50f032d4ba28b51785394483c8696ddb63ff",
+          "before": "97d891ee0bc2ee8a1867a3c2420cf3ea8787b8000293771244f923de3b362658"
+        }
+      }
     }
   },
   "schema": 2,
@@ -3458,7 +3470,8 @@
       "piai-partial-openai-usage.diff",
       "piai-anthropic-initial-rejection.diff",
       "piai-gemini-usage-snapshots.diff",
-      "piai-responses-completed-disconnect.diff"
+      "piai-responses-completed-disconnect.diff",
+      "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-direct-guest-paths.diff"
     ],
     "ohos": [
       "cordis-effect-dispose-completion.diff",

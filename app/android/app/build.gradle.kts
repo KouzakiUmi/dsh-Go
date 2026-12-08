@@ -210,9 +210,9 @@ android {
 
     buildTypes {
         debug {
-            // tooling/dev-run.sh installs debug over the release build on a phone, data
-            // kept: Android only allows that with the same key.
-            if (hasWholeReleaseKey) signingConfig = signingConfigs.getByName("release")
+            // Personal root tests are a separate install and data UID, never an update of the daily App.
+            applicationIdSuffix = ".rootdev"
+            signingConfig = signingConfigs.getByName("debug")
         }
         release {
             // Use the release key when configured; local builds without key.properties fall back to debug.

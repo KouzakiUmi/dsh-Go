@@ -14896,6 +14896,19 @@ class L10nZh extends L10n {
   String get phoneDeveloperOptions => '开发者选项';
 
   @override
+  String get phonePersonalRootStart => '默认使用 Root 启动';
+
+  @override
+  String get phonePersonalRootHint =>
+      '主页启动和打开 App 时自动启动均使用 Root，失败会报错，不自动退回普通启动。需已安装固定原生看护；App 进程结束后会停止。关闭后沿用下方普通启动设置；两项均关闭即使用普通 PRoot。';
+
+  @override
+  String get phonePersonalRootConfirm => 'Root 启动优先，下方直接启动选项暂不生效。关闭 Root 后恢复原普通启动设置；关闭直接启动即可选择 PRoot。';
+
+  @override
+  String get phonePersonalRootFailed => '未能启动 root 会话，请查看引擎状态；不要清除数据或强行删除活动标记。';
+
+  @override
   String get phoneDirectEngine => '直接启动本机引擎';
 
   @override
@@ -14911,7 +14924,7 @@ class L10nZh extends L10n {
   String get phoneDirectStopFirst => '请先停止本机引擎，再切换启动方式。';
 
   @override
-  String get phoneDirectSafeHint => '安全模式使用兼容启动；恢复正常模式后应用此选项。';
+  String get phoneDirectSafeHint => '安全模式固定使用 PRoot 兼容启动进行救援，不是 Root 失败后的自动回退。恢复正常模式后重新应用 Root 或普通启动设置。';
 
   @override
   String get phoneDirectNeedsRuntime => '此选项需要支持直接启动的运行环境。';
@@ -16193,12 +16206,6 @@ class L10nZh extends L10n {
 
   @override
   String get pluginConfigNoMatch => '没有匹配的设置';
-
-  @override
-  String get pluginConfigOpenWeb => '在网页版设置';
-
-  @override
-  String get pluginConfigOpenWebHint => '插件自带的设置页';
 
   @override
   String get pluginConfigResetAll => '全部恢复默认';
@@ -29279,6 +29286,67 @@ class L10nZh extends L10n {
 
   @override
   String get viewPlaybackSpeed => '播放速度';
+
+  @override
+  String get magpieConnectTitle => '接入 Magpie Go';
+
+  @override
+  String get magpieConnectBody => '读取本机 Magpie 的模型，并在 DSH Go 中写入或更新 Magpie Provider。其他 Provider 保持不变。';
+
+  @override
+  String get magpieConnecting => '正在读取模型并接入 Magpie…';
+
+  @override
+  String get magpieConnectUnavailable => '没有从本机 Magpie 读到模型，请先启动 Magpie Go。';
+
+  @override
+  String magpieConnectSuccess(int count) {
+    return '已接入 Magpie，发现 $count 个模型。';
+  }
+
+  @override
+  String magpieConnectFailed(String error) {
+    return '无法接入 Magpie：$error';
+  }
+
+  @override
+  String get magpieConnectApi => '按 API 导入';
+
+  @override
+  String get magpieConnectProvider => '按 Provider 导入';
+
+  @override
+  String get magpieConnectClean => '导入前清除 Magpie Provider';
+
+  @override
+  String get magpieConnectCleanHint => '删除全部 Magpie 相关路由后重新导入，用于清理上次导入留下的问题';
+
+  @override
+  String get magpieConnectConflict => 'Magpie 路由在导入期间发生变化，请检查后重试。';
+
+  @override
+  String get magpieProgressDiscover => '正在读取模型列表…';
+
+  @override
+  String get magpieProgressReadMeta => '正在读取模型详情…';
+
+  @override
+  String magpieProgressWriteRoute(String route, int count) {
+    return '正在写入 $route（$count 个模型）';
+  }
+
+  @override
+  String magpieProgressRemoveRoute(String route) {
+    return '正在移除 $route';
+  }
+
+  @override
+  String get magpieProgressSaveKey => '正在保存凭据…';
+
+  @override
+  String magpieProgressSteps(int done, int total) {
+    return '第 $done / $total 步';
+  }
 
   @override
   String get voiceSettingsTitle => '语音';

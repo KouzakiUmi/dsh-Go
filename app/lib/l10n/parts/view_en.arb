@@ -411,5 +411,63 @@
   "viewZipEncrypted": "Encrypted",
   "viewAudioBack": "Back 15 seconds",
   "viewAudioForward": "Forward 15 seconds",
-  "viewPlaybackSpeed": "Playback speed"
+  "viewPlaybackSpeed": "Playback speed",
+  "magpieConnectTitle": "Connect Magpie Go",
+  "magpieConnectBody": "Read the models from the local Magpie and create or update the Magpie provider in DSH Go. Other providers stay unchanged.",
+  "magpieConnecting": "Reading models and connecting Magpie…",
+  "magpieConnectUnavailable": "No models were returned by the local Magpie. Start Magpie Go first.",
+  "magpieConnectSuccess": "Magpie connected with {count} models.",
+  "@magpieConnectSuccess": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "magpieConnectFailed": "Couldn’t connect Magpie: {error}",
+  "@magpieConnectFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "magpieConnectApi": "Import by API",
+  "magpieConnectProvider": "Import by provider",
+  "magpieConnectClean": "Remove Magpie providers first",
+  "magpieConnectCleanHint": "Deletes every Magpie-managed route before importing, to clear what an earlier import left behind",
+  "magpieConnectConflict": "The Magpie route changed during import. Please review it and try again.",
+  "magpieProgressDiscover": "Reading the model list…",
+  "magpieProgressReadMeta": "Reading model details…",
+  "magpieProgressWriteRoute": "Writing {route} ({count} models)",
+  "@magpieProgressWriteRoute": {
+    "placeholders": {
+      "route": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "magpieProgressRemoveRoute": "Removing {route}",
+  "@magpieProgressRemoveRoute": {
+    "placeholders": {
+      "route": {
+        "type": "String"
+      }
+    }
+  },
+  "magpieProgressSaveKey": "Saving the credential…",
+  "magpieProgressSteps": "Step {done} / {total}",
+  "@magpieProgressSteps": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  }
 }

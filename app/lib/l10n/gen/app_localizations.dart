@@ -27768,6 +27768,30 @@ abstract class L10n {
   /// **'开发者选项'**
   String get phoneDeveloperOptions;
 
+  /// No description provided for @phonePersonalRootStart.
+  ///
+  /// In zh, this message translates to:
+  /// **'默认使用 Root 启动'**
+  String get phonePersonalRootStart;
+
+  /// No description provided for @phonePersonalRootHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'主页启动和打开 App 时自动启动均使用 Root，失败会报错，不自动退回普通启动。需已安装固定原生看护；App 进程结束后会停止。关闭后沿用下方普通启动设置；两项均关闭即使用普通 PRoot。'**
+  String get phonePersonalRootHint;
+
+  /// No description provided for @phonePersonalRootConfirm.
+  ///
+  /// In zh, this message translates to:
+  /// **'Root 启动优先，下方直接启动选项暂不生效。关闭 Root 后恢复原普通启动设置；关闭直接启动即可选择 PRoot。'**
+  String get phonePersonalRootConfirm;
+
+  /// No description provided for @phonePersonalRootFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'未能启动 root 会话，请查看引擎状态；不要清除数据或强行删除活动标记。'**
+  String get phonePersonalRootFailed;
+
   /// No description provided for @phoneDirectEngine.
   ///
   /// In zh, this message translates to:
@@ -27801,7 +27825,7 @@ abstract class L10n {
   /// No description provided for @phoneDirectSafeHint.
   ///
   /// In zh, this message translates to:
-  /// **'安全模式使用兼容启动；恢复正常模式后应用此选项。'**
+  /// **'安全模式固定使用 PRoot 兼容启动进行救援，不是 Root 失败后的自动回退。恢复正常模式后重新应用 Root 或普通启动设置。'**
   String get phoneDirectSafeHint;
 
   /// No description provided for @phoneDirectNeedsRuntime.
@@ -29957,18 +29981,6 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'没有匹配的设置'**
   String get pluginConfigNoMatch;
-
-  /// No description provided for @pluginConfigOpenWeb.
-  ///
-  /// In zh, this message translates to:
-  /// **'在网页版设置'**
-  String get pluginConfigOpenWeb;
-
-  /// No description provided for @pluginConfigOpenWebHint.
-  ///
-  /// In zh, this message translates to:
-  /// **'插件自带的设置页'**
-  String get pluginConfigOpenWebHint;
 
   /// No description provided for @pluginConfigResetAll.
   ///
@@ -53453,6 +53465,108 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'播放速度'**
   String get viewPlaybackSpeed;
+
+  /// No description provided for @magpieConnectTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'接入 Magpie Go'**
+  String get magpieConnectTitle;
+
+  /// No description provided for @magpieConnectBody.
+  ///
+  /// In zh, this message translates to:
+  /// **'读取本机 Magpie 的模型，并在 DSH Go 中写入或更新 Magpie Provider。其他 Provider 保持不变。'**
+  String get magpieConnectBody;
+
+  /// No description provided for @magpieConnecting.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在读取模型并接入 Magpie…'**
+  String get magpieConnecting;
+
+  /// No description provided for @magpieConnectUnavailable.
+  ///
+  /// In zh, this message translates to:
+  /// **'没有从本机 Magpie 读到模型，请先启动 Magpie Go。'**
+  String get magpieConnectUnavailable;
+
+  /// No description provided for @magpieConnectSuccess.
+  ///
+  /// In zh, this message translates to:
+  /// **'已接入 Magpie，发现 {count} 个模型。'**
+  String magpieConnectSuccess(int count);
+
+  /// No description provided for @magpieConnectFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'无法接入 Magpie：{error}'**
+  String magpieConnectFailed(String error);
+
+  /// No description provided for @magpieConnectApi.
+  ///
+  /// In zh, this message translates to:
+  /// **'按 API 导入'**
+  String get magpieConnectApi;
+
+  /// No description provided for @magpieConnectProvider.
+  ///
+  /// In zh, this message translates to:
+  /// **'按 Provider 导入'**
+  String get magpieConnectProvider;
+
+  /// No description provided for @magpieConnectClean.
+  ///
+  /// In zh, this message translates to:
+  /// **'导入前清除 Magpie Provider'**
+  String get magpieConnectClean;
+
+  /// No description provided for @magpieConnectCleanHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'删除全部 Magpie 相关路由后重新导入，用于清理上次导入留下的问题'**
+  String get magpieConnectCleanHint;
+
+  /// No description provided for @magpieConnectConflict.
+  ///
+  /// In zh, this message translates to:
+  /// **'Magpie 路由在导入期间发生变化，请检查后重试。'**
+  String get magpieConnectConflict;
+
+  /// No description provided for @magpieProgressDiscover.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在读取模型列表…'**
+  String get magpieProgressDiscover;
+
+  /// No description provided for @magpieProgressReadMeta.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在读取模型详情…'**
+  String get magpieProgressReadMeta;
+
+  /// No description provided for @magpieProgressWriteRoute.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在写入 {route}（{count} 个模型）'**
+  String magpieProgressWriteRoute(String route, int count);
+
+  /// No description provided for @magpieProgressRemoveRoute.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在移除 {route}'**
+  String magpieProgressRemoveRoute(String route);
+
+  /// No description provided for @magpieProgressSaveKey.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在保存凭据…'**
+  String get magpieProgressSaveKey;
+
+  /// No description provided for @magpieProgressSteps.
+  ///
+  /// In zh, this message translates to:
+  /// **'第 {done} / {total} 步'**
+  String magpieProgressSteps(int done, int total);
 
   /// No description provided for @voiceSettingsTitle.
   ///

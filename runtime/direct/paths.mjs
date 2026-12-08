@@ -12,7 +12,8 @@ const within = (value, root) => value === root || value.startsWith(`${root}/`);
  * Legacy guest paths are accepted at DSH's typed filesystem/cwd boundaries;
  * arbitrary shell output and Markdown are deliberately never rewritten.
  */
-export function createPaths(rootfs, mounts = []) {
+export function createPaths(rootfs, mounts = [], options = {}) {
+  const chroot = options?.chroot === true;
   if (typeof rootfs !== 'string' || !rootfs.startsWith('/') || rootfs === '/') {
     throw new Error('direct paths: rootfs must be a non-root absolute directory');
   }
@@ -26,6 +27,20 @@ export function createPaths(rootfs, mounts = []) {
   function toHost(value) {
     if (typeof value !== 'string' || !value.startsWith('/')) return value;
     if (within(value, root)) return value;
+    /* A chroot binds every declared guest mount at its own guest spelling, so that
+     * spelling already is the physical one inside the session. Mapping it back to
+     * the Android host source would step outside the execution world: /sdcard
+     * would become /storage/emulated/0, whose /storage parent is traversable only
+     * through the app's supplementary group (gid 9997), which the downgraded
+     * session deliberately drops — every file tool then fails EACCES. A declared
+     * host spelling is normalized back to its guest spelling for the same reason,
+     * and the chroot's alias bind keeps rootfs physical paths valid as they are. */
+    if (chroot) {
+      const host = byHost.find((entry) => entry.host !== entry.guest && within(value, entry.host));
+      const mapped = host ? host.guest + value.slice(host.host.length) : value;
+      const mount = byGuest.find((entry) => within(mapped, entry.guest));
+      return mount ? mapped : root + (mapped === '/' ? '' : mapped);
+    }
     const mount = byGuest.find((entry) => within(value, entry.guest));
     if (mount) return mount.host + value.slice(mount.guest.length);
     return root + (value === '/' ? '' : value);
@@ -47,8 +62,18 @@ export function createPaths(rootfs, mounts = []) {
   // A broad mount can contain a more specific replacement (for example /sys
   // with an empty /sys/fs/selinux). A native symlink must not expose the hidden
   // original merely because it sits below that broad host source.
-  const containsExecutionPath = (value) => typeof value === 'string' &&
-    (within(value, root) || (mounts.some((mount) => within(value, mount.host)) && toHost(toGuest(value)) === value));
+  const containsExecutionPath = (value) => typeof value === 'string' && (() => {
+    if (chroot) {
+      // Inside the chroot every absolute spelling resolves in the session: the
+      // rootfs, a declared bind at its guest spelling, or a rootfs path through
+      // the same-spelling alias. Nothing can leave the execution world, so the
+      // refusal only has to keep the mapping consistent with toHost.
+      const physical = toHost(value);
+      return within(physical, root) || mounts.some((mount) => within(physical, mount.guest));
+    }
+    return within(value, root) || (mounts.some((mount) => within(value, mount.host)) &&
+      toHost(toGuest(value)) === value);
+  })();
 
   // Session creation is a typed filesystem boundary too. Resolve the existing
   // ancestor before recursive mkdir, retaining physical link/.. semantics and

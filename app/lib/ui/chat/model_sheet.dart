@@ -83,6 +83,7 @@ class ComposerModelPill extends ConsumerWidget {
       Composer.prepareFooterAction(context);
       showModelSheet(context, current: effective, onSelected: onSelected);
     }
+
     return Semantics(
       button: true,
       label: [
@@ -424,10 +425,10 @@ Future<void> showModelSheet(
 }
 
 /// ```
-///                    ───
-///   选择模型                               (×)
-///
-///   ((  DeepSeek  )   OpenRouter            )    渠道多于一个时
+///                       ───
+///   ╭────────────────────────────╮  (( DeepSeek ▾ ))
+///   │ 搜索模型                    │
+///   ╰────────────────────────────╯
 ///
 ///   ╭─────────────────╮  ╭─────────────────╮
 ///   │ V4 Pro       (✓)│  │ V41 Flash    ( )│
@@ -438,7 +439,9 @@ Future<void> showModelSheet(
 ///   (( 不思考 )  低      ( 高 )     最高   )
 /// ```
 ///
-/// 渠道条只是筛选,不改当前选择;打开时停在当前模型所在的渠道。
+/// 渠道是一个下拉按钮:展开后列出全部渠道,选中只筛选、不改当前选择;打开时
+/// 停在当前模型所在的渠道。单渠道时连这个按钮都不出现。确认模式(设置页用)
+/// 换了模型不立即回调,由底部保存栏提交。
 class _ModelSheet extends ConsumerStatefulWidget {
   const _ModelSheet({required this.current, required this.onSelected, required this.confirmSelection});
 
@@ -459,13 +462,37 @@ class _ModelSheetState extends ConsumerState<_ModelSheet> {
   /// The channel being browsed; null follows the selected model's.
   String? _channel;
 
+  /// Whether the channel dropdown is expanded.
+  bool _channelExpanded = false;
+  final _channelButtonKey = GlobalKey();
+  final _channelOverlay = OverlayPortalController();
+
+  /// Search query for filtering models.
+  String _searchQuery = '';
+  late final TextEditingController _searchController = TextEditingController();
+
   /// Closes the sheet once the effort thumb has landed.
   Timer? _close;
 
   @override
   void dispose() {
     _close?.cancel();
+    _searchController.dispose();
     super.dispose();
+  }
+
+  void _toggleChannels() {
+    setState(() => _channelExpanded = !_channelExpanded);
+    if (_channelExpanded) {
+      _channelOverlay.show();
+    } else {
+      _channelOverlay.hide();
+    }
+  }
+
+  void _clearSearch() {
+    _searchController.clear();
+    setState(() => _searchQuery = '');
   }
 
   void _pickModel(ModelInfo model) {
@@ -551,43 +578,52 @@ class _ModelSheetState extends ConsumerState<_ModelSheet> {
       }
     }
 
-    final sheet = SafeArea(
-      top: false,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.only(bottom: 20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SheetTitleBar(catalog == null ? l10n.viewModelSelect : readListHeading(l10n.viewModelSelect, view.status)),
-            body,
-            if (picking && widget.confirmSelection && !isValidModelSelection(catalog, _selection))
-              Padding(
-                padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 16, SheetTitleBar.inset, 0),
-                child: Text(l10n.engineNewChatDefaultsSelectionUnavailable),
-              ),
-            if (picking && widget.confirmSelection)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 20, SheetTitleBar.inset, 0),
-                child: FilledButton(
-                  onPressed: !active || view.readOnly || !isValidModelSelection(catalog, _selection)
-                      ? null
-                      : () {
-                          final currentView = ref.read(modelListViewProvider);
-                          if (!_active ||
-                              currentView.readOnly ||
-                              !isValidModelSelection(currentView.value, _selection)) {
-                            return;
-                          }
-                          widget.onSelected(_selection!);
-                          Navigator.of(context).pop();
-                        },
-                  child: Text(l10n.commonSave),
+    final sheet = AnimatedPadding(
+      // 搜索框唤起输入法时,弹层随其抬起——与主页 composer 同一套动效。
+      duration: AppMotion.of(context, AppMotion.quick),
+      curve: AppMotion.std,
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.only(bottom: 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (!picking)
+                SheetTitleBar(
+                  catalog == null ? l10n.viewModelSelect : readListHeading(l10n.viewModelSelect, view.status),
                 ),
-              ),
-            // 「管理模型 ›」: 设置 › 模型, over the sheet (back returns here).
-            if (picking) ...[const SizedBox(height: 12), const ManageModelsLink()],
-          ],
+              body,
+              if (picking && widget.confirmSelection && !isValidModelSelection(catalog, _selection))
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 16, SheetTitleBar.inset, 0),
+                  child: Text(l10n.engineNewChatDefaultsSelectionUnavailable),
+                ),
+              if (picking && widget.confirmSelection)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 20, SheetTitleBar.inset, 0),
+                  child: FilledButton(
+                    onPressed: !active || view.readOnly || !isValidModelSelection(catalog, _selection)
+                        ? null
+                        : () {
+                            final currentView = ref.read(modelListViewProvider);
+                            if (!_active ||
+                                currentView.readOnly ||
+                                !isValidModelSelection(currentView.value, _selection)) {
+                              return;
+                            }
+                            widget.onSelected(_selection!);
+                            Navigator.of(context).pop();
+                          },
+                    child: Text(l10n.commonSave),
+                  ),
+                ),
+              // 「管理模型 ›」: 设置 › 模型, over the sheet (back returns here).
+              if (picking) ...[const SizedBox(height: 12), const ManageModelsLink()],
+            ],
+          ),
         ),
       ),
     );
@@ -598,83 +634,141 @@ class _ModelSheetState extends ConsumerState<_ModelSheet> {
     final shownId = _channel ?? selected?.provider;
     final shown = groups.firstWhere((g) => g.id == shownId, orElse: () => groups.first);
     final efforts = selected?.efforts ?? const <ReasoningEffort>[];
-    final quick = AppMotion.of(context, AppMotion.quick);
     const inset = SheetTitleBar.inset;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (groups.length > 1)
-          Padding(
-            padding: const EdgeInsets.only(top: 4, bottom: 16),
-            child: _ChannelBar(groups: groups, shown: shown.id, onChanged: (id) => setState(() => _channel = id)),
-          )
-        else
-          SheetSectionLabel(shown.name),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: inset),
-          child: SmoothSize(
-            duration: AppMotion.of(context, AppMotion.standard),
-            curve: AppMotion.std,
-            alignment: Alignment.topCenter,
-            child: AnimatedSwitcher(
-              duration: quick,
-              switchInCurve: AppMotion.enter,
-              switchOutCurve: AppMotion.exit,
-              layoutBuilder: (current, previous) =>
-                  Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
-              child: _ModelGrid(
-                key: ValueKey(shown.id),
-                models: shown.models,
-                selected: selected,
-                onPick: readOnly ? null : _pickModel,
+    // 搜索过滤:当前渠道下匹配名字或描述。
+    final query = _searchQuery.trim().toLowerCase();
+    final filtered = query.isEmpty
+        ? shown.models
+        : shown.models.where((m) {
+            final name = shortModelName(m.name).toLowerCase();
+            final desc = (m.description ?? '').toLowerCase();
+            return name.contains(query) || desc.contains(query);
+          }).toList();
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(inset, 8, inset, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // 搜索框 + 渠道按钮,同一行
+          Row(
+            children: [
+              Expanded(
+                child: _SearchField(
+                  controller: _searchController,
+                  query: _searchQuery,
+                  onChanged: (v) => setState(() => _searchQuery = v),
+                  onClear: _clearSearch,
+                ),
               ),
-            ),
-          ),
-        ),
-        // Fades out first, then the height folds away (and the reverse on the
-        // way in), so nothing below jumps.
-        SmoothSize(
-          duration: AppMotion.of(context, AppMotion.collapse),
-          curve: AppMotion.collapseCurve,
-          alignment: Alignment.topCenter,
-          child: AnimatedSwitcher(
-            duration: quick,
-            layoutBuilder: (current, previous) =>
-                Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
-            child: efforts.length < 2
-                ? const SizedBox(key: ValueKey('none'), width: double.infinity)
-                : Column(
-                    key: const ValueKey('effort'),
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const SizedBox(height: 16),
-                      SheetSectionLabel(appL10n.viewModelEffort),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: inset),
-                        child: SegmentedPill<String>(
-                          height: 40,
-                          segments: [for (final e in efforts) PillSegment(e.id, effortLabel(e.id, e.name))],
-                          selected: _selection?.reasoningEffort ?? selected?.defaultEffort ?? efforts.first.id,
-                          onChanged: readOnly
-                              ? null
-                              : (effort) {
-                                  if (identical(
-                                    findModel(ref.read(modelListViewProvider).value, _selection),
-                                    selected,
-                                  )) {
-                                    _pickEffort(effort);
-                                  }
-                                },
-                        ),
+              if (groups.length > 1) ...[
+                const SizedBox(width: 8),
+                OverlayPortal(
+                  overlayLocation: OverlayChildLocation.rootOverlay,
+                  controller: _channelOverlay,
+                  overlayChildBuilder: (overlayContext) {
+                    final button = _channelButtonKey.currentContext?.findRenderObject();
+                    if (button is! RenderBox || !button.attached) return const SizedBox.shrink();
+                    return CustomSingleChildLayout(
+                      delegate: _ChannelDropdownLayout(
+                        anchor: button.localToGlobal(Offset.zero) & button.size,
+                        safeArea: MediaQuery.paddingOf(overlayContext),
                       ),
-                    ],
+                      child: _ChannelDropdownList(
+                        groups: groups,
+                        shown: shown.id,
+                        onSelected: (id) {
+                          setState(() {
+                            _channel = id;
+                            _channelExpanded = false;
+                          });
+                          _channelOverlay.hide();
+                        },
+                      ),
+                    );
+                  },
+                  child: SizedBox(
+                    key: _channelButtonKey,
+                    child: _ChannelPillButton(label: shown.name, expanded: _channelExpanded, onTap: _toggleChannels),
                   ),
+                ),
+              ],
+            ],
           ),
-        ),
-      ],
+          const SizedBox(height: 10),
+          // 模型列表 + 下拉浮层
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              if (filtered.isEmpty)
+                const _EmptySearch()
+              else
+                _modelGrid(filtered, selected, readOnly, ValueKey('${shown.id}:$query')),
+            ],
+          ),
+          _effortSelector(efforts, selected, readOnly),
+        ],
+      ),
+    );
+  }
+
+  Widget _modelGrid(List<ModelInfo> models, ModelInfo? selected, bool readOnly, Key key) {
+    final quick = AppMotion.of(context, AppMotion.quick);
+    return SmoothSize(
+      duration: AppMotion.of(context, AppMotion.standard),
+      curve: AppMotion.std,
+      alignment: Alignment.topCenter,
+      child: AnimatedSwitcher(
+        duration: quick,
+        switchInCurve: AppMotion.enter,
+        switchOutCurve: AppMotion.exit,
+        layoutBuilder: (current, previous) => Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
+        child: _ModelGrid(key: key, models: models, selected: selected, onPick: readOnly ? null : _pickModel),
+      ),
+    );
+  }
+
+  Widget _effortSelector(List<ReasoningEffort> efforts, ModelInfo? selected, bool readOnly) {
+    final quick = AppMotion.of(context, AppMotion.quick);
+    // Fades out first, then the height folds away (and the reverse on the
+    // way in), so nothing below jumps.
+    return SmoothSize(
+      duration: AppMotion.of(context, AppMotion.collapse),
+      curve: AppMotion.collapseCurve,
+      alignment: Alignment.topCenter,
+      child: AnimatedSwitcher(
+        duration: quick,
+        layoutBuilder: (current, previous) => Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
+        child: efforts.length < 2
+            ? const SizedBox(key: ValueKey('none'), width: double.infinity)
+            : Column(
+                key: const ValueKey('effort'),
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(height: 16),
+                  // The picker already insets its column, so the label sits 8
+                  // inside it -- not another whole inset in from it.
+                  SheetSectionLabel(appL10n.viewModelEffort, inset: 0),
+                  // The picker already insets its column: the pill spans it,
+                  // level with the cards, the search field and its own label.
+                  SegmentedPill<String>(
+                    height: 40,
+                    segments: [for (final e in efforts) PillSegment(e.id, effortLabel(e.id, e.name))],
+                    selected: _selection?.reasoningEffort ?? selected?.defaultEffort ?? efforts.first.id,
+                    onChanged: readOnly
+                        ? null
+                        : (effort) {
+                            if (identical(findModel(ref.read(modelListViewProvider).value, _selection), selected)) {
+                              _pickEffort(effort);
+                            }
+                          },
+                  ),
+                ],
+              ),
+      ),
     );
   }
 }
@@ -702,74 +796,174 @@ class ManageModelsLink extends StatelessWidget {
   }
 }
 
-/// 渠道筛选:放得下就是一条整宽的 [SegmentedPill];渠道多、放不下时换成
-/// 横向可滑的一排胶囊(两端与内容对齐,滑动时可以出到弹层边缘)。
-class _ChannelBar extends StatelessWidget {
-  const _ChannelBar({required this.groups, required this.shown, required this.onChanged});
-
-  final List<ProviderGroup> groups;
-  final String shown;
-  final ValueChanged<String> onChanged;
-
-  static const height = 40.0;
-
-  @override
-  Widget build(BuildContext context) {
-    const inset = SheetTitleBar.inset;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final room = constraints.maxWidth - 2 * inset;
-        final natural = SegmentedPill.naturalWidth(context, [for (final g in groups) g.name]);
-        if (natural <= room) {
-          return Padding(
-            padding: const EdgeInsets.symmetric(horizontal: inset),
-            child: SegmentedPill<String>(
-              height: height,
-              segments: [for (final g in groups) PillSegment(g.id, g.name)],
-              selected: shown,
-              onChanged: onChanged,
-            ),
-          );
-        }
-        final style = SegmentedPill.labelStyle(context);
-        final rowHeight = MediaQuery.textScalerOf(context).scale(height);
-        return SizedBox(
-          height: rowHeight,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: inset),
-            itemCount: groups.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (context, i) => _ChannelChip(
-              label: groups[i].name,
-              selected: groups[i].id == shown,
-              style: style,
-              onTap: () => onChanged(groups[i].id),
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-/// 一颗渠道胶囊:选中的和 [SegmentedPill] 的滑块同一种料(浅色白、深色亮灰,
-/// 带一点投影),没选中的是底槽色。
-class _ChannelChip extends StatelessWidget {
-  const _ChannelChip({required this.label, required this.selected, required this.style, required this.onTap});
+/// 渠道选择胶囊按钮:右对齐的一颗胶囊,显示当前渠道名 + 箭头。
+class _ChannelPillButton extends StatelessWidget {
+  const _ChannelPillButton({required this.label, required this.expanded, required this.onTap});
 
   final String label;
-  final bool selected;
-  final TextStyle style;
+  final bool expanded;
   final VoidCallback onTap;
+
+  static const maxWidth = 150.0;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final dark = theme.brightness == Brightness.dark;
-    final track = dark ? Colors.white.withValues(alpha: 0.07) : colors.onSurface.withValues(alpha: 0.06);
-    final thumb = dark ? Colors.white.withValues(alpha: 0.2) : Colors.white;
+    final quick = AppMotion.of(context, AppMotion.quick);
+    return Semantics(
+      button: true,
+      label: label,
+      onTap: onTap,
+      excludeSemantics: true,
+      child: Pressable(
+        onTap: onTap,
+        child: SizedBox(
+          height: 36,
+          child: AnimatedContainer(
+            duration: quick,
+            curve: AppMotion.std,
+            padding: const EdgeInsets.only(left: 10, right: 8),
+            decoration: ShapeDecoration(
+              color: dark ? Colors.white.withValues(alpha: 0.08) : colors.onSurface.withValues(alpha: 0.06),
+              shape: const StadiumBorder(),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(AppIcons.model, size: 14, color: colors.primary),
+                const SizedBox(width: 6),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: maxWidth - 14 - 6 - 8 - 12 - 8),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                AnimatedRotation(
+                  turns: expanded ? 0.5 : 0,
+                  duration: quick,
+                  curve: AppMotion.std,
+                  child: Icon(AppIcons.expand, size: 12, color: colors.onSurfaceVariant),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ChannelDropdownLayout extends SingleChildLayoutDelegate {
+  const _ChannelDropdownLayout({required this.anchor, required this.safeArea});
+
+  final Rect anchor;
+  final EdgeInsets safeArea;
+
+  static const _gap = 8.0;
+  static const _margin = 8.0;
+  static const _maxWidth = 320.0;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
+    final room = math.max(0.0, anchor.left - _gap - safeArea.left - _margin);
+    final width = math.min(_maxWidth, room);
+    return BoxConstraints(
+      minWidth: width,
+      maxWidth: width,
+      maxHeight: math.max(0.0, constraints.maxHeight - safeArea.vertical - _margin * 2),
+    );
+  }
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    final minY = safeArea.top + _margin;
+    final maxY = math.max(minY, size.height - safeArea.bottom - _margin - childSize.height);
+    final centeredY = anchor.center.dy - childSize.height / 2;
+    final y = math.max(minY, math.min(maxY, centeredY));
+    return Offset(math.max(safeArea.left + _margin, anchor.left - _gap - childSize.width), y);
+  }
+
+  @override
+  bool shouldRelayout(_ChannelDropdownLayout oldDelegate) =>
+      anchor != oldDelegate.anchor || safeArea != oldDelegate.safeArea;
+}
+
+/// 展开的渠道菜单:与斜杠面板 / @ 选择器同款的玻璃浮层(连续圆角、发丝
+/// 描边、近乎不透明的背衬),里面是圆角行,不画分隔线。
+class _ChannelDropdownList extends StatelessWidget {
+  const _ChannelDropdownList({required this.groups, required this.shown, required this.onSelected});
+
+  final List<ProviderGroup> groups;
+  final String shown;
+  final ValueChanged<String> onSelected;
+
+  /// 菜单外框与模型卡同档(20),行缩进 6,行自己的圆角 10,同心。
+  static const radius = AppShape.lg;
+  static const inset = 6.0;
+
+  @override
+  Widget build(BuildContext context) {
+    const shape = RoundedSuperellipseBorder(borderRadius: BorderRadius.all(Radius.circular(radius)));
+    return Semantics(
+      container: true,
+      child: GlassSurface(
+        tier: GlassTier.sheet,
+        borderRadius: const BorderRadius.all(Radius.circular(radius)),
+        child: Material(
+          // 浮在活内容上:近乎不透明,关掉模糊时行也不会透出底下。
+          color: DshSurfaces.of(context).backdropTop.withValues(alpha: 0.94),
+          clipBehavior: Clip.antiAlias,
+          shape: shape,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(inset),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < groups.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 2),
+                  _ChannelDropdownItem(
+                    label: groups[i].name,
+                    selected: groups[i].id == shown,
+                    onTap: () => onSelected(groups[i].id),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 菜单里的一行渠道:10 的连续圆角,与 20 的外框同心;选中行染一层
+/// 主色,行尾打勾。
+class _ChannelDropdownItem extends StatelessWidget {
+  const _ChannelDropdownItem({required this.label, required this.selected, required this.onTap});
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  static const _shape = RoundedSuperellipseBorder(
+    borderRadius: BorderRadius.all(Radius.circular(_ChannelDropdownList.radius - _ChannelDropdownList.inset - 4)),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
     final quick = AppMotion.of(context, AppMotion.quick);
     return Semantics(
       button: true,
@@ -783,24 +977,99 @@ class _ChannelChip extends StatelessWidget {
         child: AnimatedContainer(
           duration: quick,
           curve: AppMotion.std,
-          padding: const EdgeInsets.symmetric(horizontal: 18),
-          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: ShapeDecoration(
-            color: selected ? thumb : track,
-            shape: const StadiumBorder(),
-            shadows: selected && !dark
-                ? [BoxShadow(color: Colors.black.withValues(alpha: 0.08), blurRadius: 6, offset: const Offset(0, 1))]
-                : null,
+            color: selected ? colors.primary.withValues(alpha: dark ? 0.16 : 0.1) : colors.primary.withValues(alpha: 0),
+            shape: _shape,
           ),
-          child: AnimatedDefaultTextStyle(
-            duration: quick,
-            style: style.copyWith(
-              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-              color: selected ? colors.onSurface : colors.onSurfaceVariant,
-            ),
-            child: Text(label, maxLines: 1, softWrap: false),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyLarge?.copyWith(
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: selected ? colors.primary : null,
+                  ),
+                ),
+              ),
+              if (selected) ...[const SizedBox(width: 8), Icon(AppIcons.selected, size: 16, color: colors.primary)],
+            ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// 搜索框:胶囊形状,左侧搜索图标,右侧清空按钮。
+class _SearchField extends StatelessWidget {
+  const _SearchField({required this.controller, required this.query, required this.onChanged, required this.onClear});
+
+  final TextEditingController controller;
+  final String query;
+  final ValueChanged<String> onChanged;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    return SizedBox(
+      height: 36,
+      child: TextField(
+        controller: controller,
+        onChanged: onChanged,
+        style: theme.textTheme.bodyMedium,
+        textAlignVertical: TextAlignVertical.center,
+        decoration: InputDecoration(
+          isCollapsed: true,
+          contentPadding: EdgeInsets.zero,
+          filled: true,
+          fillColor: dark ? Colors.white.withValues(alpha: 0.07) : colors.onSurface.withValues(alpha: 0.06),
+          border: const OutlineInputBorder(
+            // 输入框词档是 md(14):渠道胶囊(stadium)紧挨在右,圆角分得开。
+            borderRadius: BorderRadius.all(Radius.circular(AppShape.md)),
+            borderSide: BorderSide.none,
+          ),
+          prefixIcon: Icon(AppIcons.search, size: 16, color: colors.onSurfaceVariant),
+          suffixIcon: query.isEmpty
+              ? null
+              : GestureDetector(
+                  onTap: onClear,
+                  child: Icon(AppIcons.close, size: 16, color: colors.onSurfaceVariant),
+                ),
+          hintText: appL10n.engineProviderSearchModels,
+          hintStyle: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
+        ),
+      ),
+    );
+  }
+}
+
+/// 搜索无结果时的空状态。
+class _EmptySearch extends StatelessWidget {
+  const _EmptySearch();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(AppIcons.search, size: 24, color: colors.onSurfaceVariant),
+          const SizedBox(height: 8),
+          Text(
+            appL10n.engineProviderNoMatchingModels,
+            style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
+          ),
+        ],
       ),
     );
   }
@@ -845,14 +1114,15 @@ class _ModelGrid extends StatelessWidget {
 
   /// Every name in two lines on a card [cardWidth] wide.
   bool _namesFit(BuildContext context, double cardWidth) {
-    final room = cardWidth - 2 * (_ModelCard.padding + _ModelCard.border) - 8 - _CheckMark.size;
+    final room = cardWidth - 2 * (_ModelCard.horizontalPadding + _ModelCard.border);
     final painter = TextPainter(
       maxLines: 2,
       textDirection: Directionality.of(context),
       textScaler: MediaQuery.textScalerOf(context),
     );
     try {
-      var style = _ModelCard.nameStyle(Theme.of(context));
+      // 卡面没有勾选圈,整行宽度都给名字;按选中态的加粗量,两列时都不截断。
+      var style = _ModelCard.nameStyle(Theme.of(context), selected: true);
       // As [Text] draws it under the system's bold text.
       if (MediaQuery.boldTextOf(context)) style = style?.merge(const TextStyle(fontWeight: FontWeight.bold));
       for (final model in models) {
@@ -892,8 +1162,8 @@ class _ModelGrid extends StatelessWidget {
   }
 }
 
-/// 一张模型卡:短名(最多两行)+ 一行描述,右上角选择圈。选中时卡面染一层
-/// 很淡的主色、描一圈主色细边、圈里是实心对勾 —— 这一屏唯一的实心主色。
+/// 一张模型卡:短名(最多两行)+ 一行描述。选中时卡面染主色浅色背景、
+/// 描一圈主色细边——单选靠底色和边框区分,不用勾选圈。
 class _ModelCard extends StatelessWidget {
   const _ModelCard({super.key, required this.model, required this.selected, required this.onTap});
 
@@ -902,10 +1172,12 @@ class _ModelCard extends StatelessWidget {
   final VoidCallback? onTap;
 
   static const radius = BorderRadius.all(Radius.circular(AppShape.lg));
-  static const padding = 16.0;
+  static const horizontalPadding = 14.0;
+  static const padding = EdgeInsets.symmetric(horizontal: horizontalPadding, vertical: 12);
   static const border = 1.5;
 
-  static TextStyle? nameStyle(ThemeData theme) => theme.textTheme.titleSmall?.copyWith(height: 1.35);
+  static TextStyle? nameStyle(ThemeData theme, {bool selected = false}) =>
+      theme.textTheme.titleSmall?.copyWith(height: 1.3, fontWeight: selected ? FontWeight.w600 : FontWeight.w500);
 
   @override
   Widget build(BuildContext context) {
@@ -932,10 +1204,10 @@ class _ModelCard extends StatelessWidget {
           child: AnimatedContainer(
             duration: duration,
             curve: AppMotion.std,
-            padding: const EdgeInsets.all(padding),
+            padding: _ModelCard.padding,
             decoration: ShapeDecoration(
               color: selected
-                  ? colors.primary.withValues(alpha: dark ? 0.14 : 0.07)
+                  ? colors.primary.withValues(alpha: dark ? 0.18 : 0.1)
                   : colors.primary.withValues(alpha: 0),
               shape: RoundedSuperellipseBorder(
                 borderRadius: radius,
@@ -951,20 +1223,17 @@ class _ModelCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Row(
-                  children: [
-                    // 14 / two lines: the row leaves the name ~109 dp on a
-                    // 390 dp phone, so "GPT 5.6 Terra" at titleMedium's 16 was
-                    // cut after the first words.
-                    Expanded(
-                      child: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, style: nameStyle(theme)),
-                    ),
-                    const SizedBox(width: 8),
-                    _CheckMark(selected: selected),
-                  ],
+                // 14 / two lines: the row leaves the name ~109 dp on a
+                // 390 dp phone, so "GPT 5.6 Terra" at titleMedium's 16 was
+                // cut after the first words.
+                Text(
+                  name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: nameStyle(theme, selected: selected),
                 ),
                 if (description != null && description.isNotEmpty) ...[
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 3),
                   Text(
                     description,
                     maxLines: 1,
@@ -976,50 +1245,6 @@ class _ModelCard extends StatelessWidget {
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// 20 的选择圈:没选中是一道细环,选中是实心主色 + 白对勾(缩放淡入)。
-class _CheckMark extends StatelessWidget {
-  const _CheckMark({required this.selected});
-
-  final bool selected;
-
-  static const size = 20.0;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final ring = theme.brightness == Brightness.dark
-        ? Colors.white.withValues(alpha: 0.22)
-        : colors.onSurface.withValues(alpha: 0.18);
-    return SizedBox.square(
-      dimension: size,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          DecoratedBox(
-            decoration: ShapeDecoration(
-              shape: CircleBorder(side: BorderSide(color: ring, width: 1.5)),
-            ),
-          ),
-          AnimatedScale(
-            scale: selected ? 1 : 0.5,
-            duration: AppMotion.of(context, AppMotion.quick),
-            curve: AppMotion.std,
-            child: AnimatedOpacity(
-              opacity: selected ? 1 : 0,
-              duration: AppMotion.of(context, AppMotion.quick),
-              child: DecoratedBox(
-                decoration: ShapeDecoration(color: colors.primary, shape: const CircleBorder()),
-                child: Icon(AppIcons.selected, size: 14, color: colors.onPrimary),
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }

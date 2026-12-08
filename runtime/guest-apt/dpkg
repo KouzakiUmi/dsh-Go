@@ -1,0 +1,9 @@
+#!/bin/sh
+# chroot 会话以 App UID 运行，dpkg 默认要求 euid 0；/usr/local/bin 在 guest PATH 里靠前，
+# 这里补上 --force-not-root，让直接敲 `dpkg -i` / `dpkg --configure -a` 也能用。
+# apt 已通过 /etc/apt/apt.conf.d/99-dsh-app-not-root 传同一个开关，检测到就原样放行，
+# 避免重复添加。
+for arg in "$@"; do
+  if [ "$arg" = "--force-not-root" ]; then exec /usr/bin/dpkg "$@"; fi
+done
+exec /usr/bin/dpkg --force-not-root "$@"

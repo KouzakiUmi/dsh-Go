@@ -145,16 +145,30 @@ class RuntimePlugin :
                     if (error == null) result.success(null) else result.error("install_failed", error.message, null)
                 }
             }
-            "start" -> {
+            "start", "startPersonalRoot" -> {
                 val env = (call.argument<Map<String, Any?>>("env") ?: emptyMap())
                     .mapNotNull { (k, v) -> v?.toString()?.let { k to it } }.toMap()
-                controller.start(
-                    env,
-                    phoneStorage = call.argument<Boolean>("phoneStorage") == true,
-                    mode = call.argument<String>("mode"),
-                    visualReplies = call.argument<Boolean>("visualReplies") != false,
-                )
-                result.success(null)
+                try {
+                    controller.start(
+                        env,
+                        phoneStorage = call.argument<Boolean>("phoneStorage") == true,
+                        mode = call.argument<String>("mode"),
+                        visualReplies = call.argument<Boolean>("visualReplies") != false,
+                        personalRoot = if (call.method == "startPersonalRoot") true else null,
+                    )
+                    result.success(null)
+                } catch (_: IllegalStateException) {
+                    result.error("runtime_start_blocked", "runtime start requires idle ownership and completed cleanup", null)
+                }
+            }
+            "exportPersonalRootPlan" -> {
+                val port = (call.arguments as? Map<*, *>)?.get("port") as? Int
+                if (port == null || port !in 1024..65535) result.error("root_plan_invalid", "invalid root session port", null)
+                else controller.exportPersonalRootPlan(port) { plan, error ->
+                    if (error == null) result.success(plan)
+                    else result.error(if (error is RuntimeNotStoppedException) "runtime_not_stopped" else "root_plan_failed",
+                        "personal root plan export failed", null)
+                }
             }
             "stop" -> {
                 controller.stop()
@@ -191,6 +205,16 @@ class RuntimePlugin :
                         error.message,
                         null,
                     )
+                }
+            }
+            "setPersonalRoot" -> {
+                val enabled = (call.arguments as? Map<*, *>)?.get("enabled") as? Boolean
+                if (enabled == null) result.error("launch_method_invalid", "enabled must be a boolean", null)
+                else try {
+                    controller.setPersonalRoot(enabled)
+                    result.success(null)
+                } catch (error: IllegalStateException) {
+                    result.error("launch_method_unavailable", error.message, null)
                 }
             }
             "setDirectEngine" -> {

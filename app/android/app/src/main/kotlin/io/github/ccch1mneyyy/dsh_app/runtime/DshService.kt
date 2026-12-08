@@ -119,7 +119,18 @@ class DshService : Service() {
                 acquireWakeLock()
                 registerNetworkCallback(controller)
                 logBackgroundPolicy(controller)
-                controller.startProcess()
+                if (!controller.startRequestedProcess() &&
+                    controller.phase !in setOf(RuntimeController.Phase.STARTING, RuntimeController.Phase.RUNNING)) {
+                    running = false
+                    stopForegroundCompat()
+                    stopSelf(startId)
+                }
+            }
+            else -> {
+                // START_NOT_STICKY has no cold-recovery contract. Never invent a launch from null/unknown input.
+                if (controller.phase !in setOf(RuntimeController.Phase.STARTING, RuntimeController.Phase.RUNNING, RuntimeController.Phase.INSTALLING)) {
+                    stopSelf(startId)
+                }
             }
         }
         // A newer accepted command may still be waiting for onStartCommand, including a no-op stop.

@@ -188,7 +188,8 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
 
   /// The API key is not passed here: it is written to DSH's own credential store
   /// after connecting (see connection_state.dart), so it can change without a restart.
-  /// Keeps the current mode: in safe mode this starts safe mode again.
+  /// Native code owns the saved Root/ordinary choice for every caller, including auto-start.
+  /// Keeps the current profile: safe mode still uses the PRoot rescue route.
   Future<void> start() {
     final settings = ref.read(settingsProvider);
     return _startOrReopen(
@@ -218,6 +219,11 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
         state = state.copyWith(notice: RuntimeNotice((state.notice?.seq ?? 0) + 1, appL10n.engineReopenFailed));
       }
     }
+  }
+
+  Future<void> startPersonalRoot() {
+    final settings = ref.read(settingsProvider);
+    return _bridge.startPersonalRoot(phoneStorage: settings.phoneStorage, visualReplies: settings.visualReplies);
   }
 
   Future<void> stop() => _bridge.stop();

@@ -2,6 +2,8 @@
   <a href="README.md">简体中文</a> · <b>English</b>
 </p>
 
+> **This checkout is the personal Root derivative, not the Magpie Go companion release tree.** It is based on the owner's 1.0.13 (11080257); personal build 11081121 is installed in place and defaults to Root for normal starts. The revised on-device first start still awaits usage feedback. Start with the [personal usage guide](../dsh-go-root/docs/usage.md) and [Root documentation index](../dsh-go-root/docs/index.md). The upstream overview below is retained; its download links are not the release channel for this personal Root APK.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-en-dark.webp">
@@ -289,6 +291,8 @@ To inspect APK build commands without building:
 ```bash
 DSH_BETA_TOKEN_FILE= bash tooling/build-apk.sh --dry-run -f all
 ```
+
+When only the UI changed, the runtime does not need rebuilding; see [fast builds](docs/testing/fast-builds.md) for the shorter loop.
 
 ## Repository layout
 

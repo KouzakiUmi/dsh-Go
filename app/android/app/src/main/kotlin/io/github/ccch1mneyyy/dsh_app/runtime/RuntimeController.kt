@@ -83,6 +83,8 @@ class RuntimeController private constructor(private val app: Context) : DshProce
     @Volatile private var error: String? = null
     @Volatile private var pendingEnv: Map<String, String> = emptyMap()
     @Volatile private var pendingPhoneStorage = false
+    @Volatile private var pendingPersonalRoot = false
+    private var awaitingServiceStart = false
     /** Whether the managed AGENTS.md tells the model about ```dsh-ui views (settings, on by default). */
     @Volatile private var pendingVisualReplies = true
 
@@ -166,6 +168,7 @@ class RuntimeController private constructor(private val app: Context) : DshProce
         "healthyAt" to healthyAt,
         "networkBlocked" to networkAccess.isBlocked,
         "networkBlockedAt" to networkAccess.blockedAt,
+        "personalRootEnabled" to personalRootEnabled(),
         "directEngineEnabled" to directEngine().enabled,
         "directEngineAvailable" to directEngineAvailable(),
         "directEngineActive" to (process?.executionMode == "direct"),
@@ -181,6 +184,18 @@ class RuntimeController private constructor(private val app: Context) : DshProce
         "launchFailureReason" to lastLaunch?.failureReason,
         "tidyingFiles" to tidyingFiles,
     )
+
+    private fun personalRootEnabled() = RuntimeLaunchRoute.rootEnabled(
+        if (prefs.contains(K_PERSONAL_ROOT)) prefs.getBoolean(K_PERSONAL_ROOT, true) else null,
+    )
+
+    /** Shared by home starts and App auto-start; turning off restores the ordinary launch preference. */
+    @Synchronized fun setPersonalRoot(enabled: Boolean) {
+        check(process == null && phase !in setOf(Phase.STARTING, Phase.RUNNING, Phase.STOPPING, Phase.INSTALLING) && !resetting) { "stop the engine before changing its launch method" }
+        PersonalRootSession.requireIdle(File(app.filesDir, "runtime"))
+        prefs.edit().putBoolean(K_PERSONAL_ROOT, enabled).apply()
+        emitStatus()
+    }
 
     private fun directEngine() = DirectLaunch.Preference(
         saved = if (prefs.contains(K_DIRECT_ENGINE)) prefs.getBoolean(K_DIRECT_ENGINE, false) else null,
@@ -275,6 +290,7 @@ class RuntimeController private constructor(private val app: Context) : DshProce
         setPhase(Phase.INSTALLING)
         worker.execute {
             try {
+                PersonalRootSession.requireIdle(File(app.filesDir, "runtime"))
                 log("[dsh-app] unpacking runtime ${manifest.runtimeVersion} (${manifest.abi})", "system")
                 val started = System.currentTimeMillis()
                 if (installer.rootfs.exists() &&
@@ -311,25 +327,39 @@ class RuntimeController private constructor(private val app: Context) : DshProce
         phoneStorage: Boolean = false,
         mode: String? = null,
         visualReplies: Boolean = pendingVisualReplies,
+        personalRoot: Boolean? = null,
     ) {
-        pendingPhoneStorage = phoneStorage
-        pendingVisualReplies = visualReplies
         if (phase == Phase.RUNNING || phase == Phase.STARTING) {
-            serviceRecovery.request(RuntimeServiceRecovery.Snapshot(phoneStorage, visualReplies), pendingEnv.isNotEmpty(), newStart = false)
+            serviceRecovery.request(RuntimeServiceRecovery.Snapshot(phoneStorage, visualReplies), env.isNotEmpty(), newStart = false)
             return
         }
+        check(process == null && phase != Phase.STOPPING && phase != Phase.INSTALLING && !resetting) {
+            "stop the engine before starting another session"
+        }
+        PersonalRootSession.requireIdle(File(app.filesDir, "runtime"))
         pendingEnv = env.toMap()
         serviceRecovery.request(RuntimeServiceRecovery.Snapshot(phoneStorage, visualReplies), pendingEnv.isNotEmpty())
         if (pendingEnv.isNotEmpty()) note("[dsh-app] temporary launch environment; system service recreation disabled")
         val next = SafePolicy.onStartRequest(safeState, mode)
+        check(personalRoot != true || next != SafeState.ON) { "personal root is unavailable in safe mode" }
+        pendingPersonalRoot = RuntimeLaunchRoute.personalRoot(personalRoot ?: personalRootEnabled(), next == SafeState.ON)
+        pendingPhoneStorage = phoneStorage
+        pendingVisualReplies = visualReplies
+        pendingEnv = env.toMap()
         if (next != safeState) {
             setSafeState(next, if (next == SafeState.ON) SafePolicy.REASON_MANUAL else safeReason)
         }
+        runSafe = next == SafeState.ON
+        // Reserve before posting the service intent: a duplicate call must not replace this owner/env.
+        awaitingServiceStart = true
+        setPhase(Phase.STARTING)
         val intent = Intent(app, DshService::class.java).setAction(DshService.ACTION_START)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) app.startForegroundService(intent) else app.startService(intent)
         } catch (e: Exception) {
             serviceRecovery.clear()
+            awaitingServiceStart = false
+            publishStartupFailure(e.message ?: e.javaClass.simpleName, ownerReleased = true)
             throw e
         }
     }
@@ -360,6 +390,14 @@ class RuntimeController private constructor(private val app: Context) : DshProce
     @Synchronized internal fun attachDiagnosticsRefresh(callback: () -> Boolean) { diagnosticsRefresh = callback }
     @Synchronized internal fun detachDiagnosticsRefresh(callback: () -> Boolean) {
         if (diagnosticsRefresh === callback) diagnosticsRefresh = null
+    }
+
+    /** Only an accepted App request may create a service-owned launch; null/redelivered intents cannot. */
+    @Synchronized internal fun startRequestedProcess(): Boolean {
+        if (!awaitingServiceStart || phase != Phase.STARTING) return false
+        awaitingServiceStart = false
+        startProcess()
+        return true
     }
 
     /**
@@ -563,7 +601,102 @@ class RuntimeController private constructor(private val app: Context) : DshProce
         managedSkills.cancel(owner)
     }
 
-    @Synchronized internal fun startProcess() {
+    private data class PreparedLaunch(
+        val environment: Map<String, String>, val storage: Boolean, val phone: Boolean,
+        val searchOverlay: Boolean, val authOverlay: Boolean, val speechOverlay: Boolean,
+        val siwcStore: SiwcStoreBridge?,
+    )
+
+    /** Worker-only: the App launch and the personal root export use the same preparation.
+     * [repairLabels] allows one root repair pass when preparation hits access-denied files the
+     * earlier root sessions left behind; normal launches never spawn su. */
+    private fun prepareLaunch(safe: Boolean, repairLabels: Boolean = false, enableSiwc: Boolean = true): PreparedLaunch {
+        try {
+            installer.cleanupCommittedUpgrade()
+        } catch (e: Exception) {
+            // The new engine is ready; a later start can retry only the retired payload.
+            log("[dsh-app] completed engine cleanup failed: ${e.message}", "system")
+        }
+        var dns = GuestSetup.writeResolvConf(app, installer.rootfs)
+        if (repairLabels && dns.outcome == DnsConfigOutcome.FAILED) {
+            log("[dsh-app] personal root: label repair after resolv.conf update failed, retrying", "system")
+            if (SELinuxLabelRepair.run(app.filesDir)) dns = GuestSetup.writeResolvConf(app, installer.rootfs)
+        }
+        noteDns(dns, DnsConfigSource.START)
+        val storage = pendingPhoneStorage && PhoneStorage.isGranted(app) && PhoneStorage.binds().isNotEmpty()
+        PhoneStorage.syncShortcut(installer.rootfs, storage)
+        val phone = PhoneControl.get(app).prepareLaunch(installer.rootfs, safe) { log(it, "system") }
+        val searchOverlay = !safe && SessionSearchGuest.writeFiles(installer.rootfs)
+        if (!safe && !searchOverlay) log("[dsh-app] message search overlay not written; searching matches titles only", "system")
+        val authOverlay = !safe && AppAuthGuest.writeFiles(app, installer.rootfs)
+        if (!safe && !authOverlay) log("[dsh-app] subscription sign-in overlay not written; ChatGPT / Claude sign-in is unavailable", "system")
+        val speechOverlay = !safe && SpeechGuest.writeFiles(installer.rootfs)
+        if (!safe && !speechOverlay) log("[dsh-app] voice input overlay not written; the voice model keeps DSH's defaults", "system")
+        if (pendingPhoneStorage && !storage) log("[dsh-app] phone storage requested but permission not granted", "system")
+        val env = LinkedHashMap<String, String>()
+        env["TZ"] = java.util.TimeZone.getDefault().id
+        env.putAll(pendingEnv)
+        workspaceRecovery.applyEnvironment(env)
+        PerformancePolicy.applyEngineEnvironment(app, env, manifest.launchArgv, manifest.launchEnv)
+        if (safe) {
+            SafeMode.prepare(installer.rootfs, briefing())
+            env.putAll(SafeMode.GUEST_ENV)
+            bootProfile = null
+            log("[dsh-app] safe mode: booting profile ${SafeMode.PROFILE} rebuilt from the web template, plugins off", "system")
+        } else {
+            bootProfile = try { LastKnownGood.read(installer.rootfs) } catch (_: Exception) { null }
+        }
+        // Only the installed native endpoint may advertise SIWC for this launch.
+        env.remove(SiwcStoreBridge.ENV)
+        val launchStore = if (enableSiwc && authOverlay && AppAuthGuest.writeSiwcFiles(app, installer.rootfs)) {
+            try { SiwcStoreBridge.start(app) } catch (_: Exception) { null }
+        } else null
+        if (launchStore != null) env[SiwcStoreBridge.ENV] = launchStore.endpoint
+        else if (authOverlay) log("[dsh-app] OpenAI SIWC secure storage not mounted", "system")
+        return PreparedLaunch(env, storage, phone, searchOverlay, authOverlay, speechOverlay, launchStore)
+    }
+
+    /** Developer entrypoint: prepare a stopped runtime without spawning or claiming a root session.
+     * Returns only the private file path and non-secret metadata. Runtime ownership is unchanged. */
+    fun exportPersonalRootPlan(port: Int, onDone: (Map<String, Any?>?, Throwable?) -> Unit) {
+        worker.execute {
+            var preparedBridge = false
+            try {
+                require(port in 1024..65535) { "invalid root session port" }
+                check(installer.isCurrent()) { "runtime not installed" }
+                check(safeState != SafeState.ON) { "root export is unavailable in safe mode" }
+                // Inspecting a root workload through the App sweep is not an ownership protocol.
+                // Export only from an explicitly idle App, never clean processes on its behalf.
+                synchronized(this) {
+                    if (process != null || resetting || DshService.isRunning ||
+                        phase !in setOf(Phase.INSTALLED, Phase.ERROR)) throw RuntimeNotStoppedException()
+                }
+                PersonalRootSession.requireIdle(File(app.filesDir, "runtime"))
+                preparedBridge = true
+                val prepared = prepareLaunch(safe = false, repairLabels = true, enableSiwc = false)
+                val planner = DshProcess(app, manifest, installer.rootfs, this)
+                val plan = planner.prepareDirectPlanForRoot(PersonalRootPlan.nonSecretEnvironment(prepared.environment), port,
+                    if (prepared.storage) PhoneStorage.binds() else emptyList(), prepared.phone,
+                    prepared.searchOverlay, prepared.authOverlay, prepared.speechOverlay)
+                // A main-thread start can invalidate an export queued on the same worker.
+                val result = synchronized(this) {
+                    if (process != null || resetting || DshService.isRunning ||
+                        phase !in setOf(Phase.INSTALLED, Phase.ERROR)) throw RuntimeNotStoppedException()
+                    val file = PersonalRootPlan.write(File(app.filesDir, "runtime"), installer.rootfs, plan)
+                    mapOf("path" to file.path, "uid" to android.os.Process.myUid(), "port" to port,
+                        "runtimeVersion" to manifest.runtimeVersion)
+                }
+                main.post { onDone(result, null) }
+            } catch (e: Throwable) {
+                main.post { onDone(null, e) }
+            } finally {
+                // A rejected export must not disturb the active engine's phone bridge.
+                if (preparedBridge) PhoneControl.get(app).onEngineStopped()
+            }
+        }
+    }
+
+    @Synchronized private fun startProcess() {
         if (process != null || phase == Phase.INSTALLING || phase == Phase.STOPPING) return
         serviceRecovery.beginRun()
         lastLaunch = null
@@ -582,6 +715,7 @@ class RuntimeController private constructor(private val app: Context) : DshProce
         token = null
         error = null
         val safe = safeState == SafeState.ON
+        val personalRoot = pendingPersonalRoot
         runSafe = safe
         val gen = ++runGen
         readyAt = null
@@ -593,55 +727,15 @@ class RuntimeController private constructor(private val app: Context) : DshProce
             var launched: DshProcess? = null
             var siwcStore: SiwcStoreBridge? = null
             try {
-                try {
-                    installer.cleanupCommittedUpgrade()
-                } catch (e: Exception) {
-                    // The new engine is ready; a later start can retry only the retired payload.
-                    log("[dsh-app] completed engine cleanup failed: ${e.message}", "system")
-                }
-                noteDns(GuestSetup.writeResolvConf(app, installer.rootfs), DnsConfigSource.START)
-                val storage = pendingPhoneStorage && PhoneStorage.isGranted(app) && PhoneStorage.binds().isNotEmpty()
-                PhoneStorage.syncShortcut(installer.rootfs, storage)
-                // Phone control: bridge up and guest files written before DSH starts; off in safe mode.
-                val phone = PhoneControl.get(app).prepareLaunch(installer.rootfs, safe) { log(it, "system") }
-                val searchOverlay = !safe && SessionSearchGuest.writeFiles(installer.rootfs)
-                if (!safe && !searchOverlay) {
-                    log("[dsh-app] message search overlay not written; searching matches titles only", "system")
-                }
-                val authOverlay = !safe && AppAuthGuest.writeFiles(app, installer.rootfs)
-                if (!safe && !authOverlay) {
-                    log("[dsh-app] subscription sign-in overlay not written; ChatGPT / Claude sign-in is unavailable", "system")
-                }
-                val speechOverlay = !safe && SpeechGuest.writeFiles(installer.rootfs)
-                if (!safe && !speechOverlay) {
-                    log("[dsh-app] voice input overlay not written; the voice model keeps DSH's defaults", "system")
-                }
-                if (pendingPhoneStorage && !storage) log("[dsh-app] phone storage requested but permission not granted", "system")
-                val env = LinkedHashMap<String, String>()
-                env["TZ"] = java.util.TimeZone.getDefault().id
-                env.putAll(pendingEnv)
-                workspaceRecovery.applyEnvironment(env)
-                PerformancePolicy.applyEngineEnvironment(app, env, manifest.launchArgv, manifest.launchEnv)
-                if (safe) {
-                    SafeMode.prepare(installer.rootfs, briefing())
-                    env.putAll(SafeMode.GUEST_ENV)
-                    bootProfile = null
-                    log("[dsh-app] safe mode: booting profile ${SafeMode.PROFILE} rebuilt from the web template, plugins off", "system")
-                } else {
-                    bootProfile = try {
-                        LastKnownGood.read(installer.rootfs)
-                    } catch (_: Exception) {
-                        null
-                    }
-                }
-                // Only the installed native endpoint may advertise SIWC for this launch.
-                env.remove(SiwcStoreBridge.ENV)
-                val launchStore = if (authOverlay && AppAuthGuest.writeSiwcFiles(app, installer.rootfs)) {
-                    try { SiwcStoreBridge.start(app) } catch (_: Exception) { null }
-                } else null
-                siwcStore = launchStore
-                if (launchStore != null) env[SiwcStoreBridge.ENV] = launchStore.endpoint
-                else if (authOverlay) log("[dsh-app] OpenAI SIWC secure storage not mounted", "system")
+                PersonalRootSession.requireIdle(File(app.filesDir, "runtime"))
+                val prepared = prepareLaunch(safe, repairLabels = personalRoot, enableSiwc = !personalRoot)
+                val storage = prepared.storage
+                val phone = prepared.phone
+                val env = prepared.environment
+                val searchOverlay = prepared.searchOverlay
+                val authOverlay = prepared.authOverlay
+                val speechOverlay = prepared.speechOverlay
+                siwcStore = prepared.siwcStore
                 // startProcess advances runGen under this same monitor. Publish only while
                 // this queued launch still owns that generation; once published, its non-null
                 // process prevents another start from advancing the generation underneath it.
@@ -651,7 +745,7 @@ class RuntimeController private constructor(private val app: Context) : DshProce
                         app, manifest, installer.rootfs,
                         object : DshProcess.Listener by this@RuntimeController {
                             override fun onExit(source: DshProcess, code: Int, expected: Boolean) {
-                                launchStore?.close()
+                                siwcStore?.close()
                                 this@RuntimeController.onExit(source, code, expected)
                             }
 
@@ -673,15 +767,17 @@ class RuntimeController private constructor(private val app: Context) : DshProce
                         process = it
                     }
                 } ?: run {
-                    launchStore?.close()
+                    siwcStore?.close()
                     PhoneControl.get(app).onEngineStopped()
                     return@execute
                 }
                 timeline.spawned()
                 val direct = directEngine()
                 val tawc = tawcEngine()
-                p.start(env, if (storage) PhoneStorage.binds() else emptyList(), safe, phone, direct.requested, direct.failed, searchOverlay, authOverlay, speechOverlay,
-                    tawcEngine = tawc.saved == true, tawcFailed = tawc.failed) { actualDirect ->
+                val launchEnv = if (personalRoot) PersonalRootPlan.nonSecretEnvironment(env) else env
+                if (launchEnv.size != env.size) log("[dsh-app] personal root: secret environment omitted; using guest credentials", "system")
+                p.start(launchEnv, if (storage) PhoneStorage.binds() else emptyList(), safe, phone, direct.requested, direct.failed, searchOverlay, authOverlay, speechOverlay,
+                    tawcEngine = tawc.saved == true, tawcFailed = tawc.failed, personalRoot = personalRoot) { actualDirect ->
                     // SafeMode.prepare writes its own briefing; leave the original home untouched.
                     if (!safe) GuestSetup.writeAgentsMd(
                         installer.rootfs, storage, phone && PhoneControl.switchedOn(app), pendingVisualReplies, actualDirect,
@@ -732,6 +828,7 @@ class RuntimeController private constructor(private val app: Context) : DshProce
         if (!RuntimeServiceRecovery.acceptsStop(expectedGeneration, runGen, expectedOwner, serviceRecovery.stopOwner)) return false
         if (phase == Phase.INSTALLING) return false
         serviceRecovery.clear()
+        awaitingServiceStart = false
         stopGen = runGen
         val p = process
         if (p == null) {
@@ -1176,6 +1273,29 @@ class RuntimeController private constructor(private val app: Context) : DshProce
             baseUrl = null
             token = null
             healthyAt = null
+            if (source.rootManaged) {
+                // Neither a revoked grant nor a lost supervisor may trigger the normal App retry.
+                stopGen = runGen
+                if (!source.rootCleanupConfirmed) {
+                    error = "root session requires review before restarting or changing runtime"
+                    if (!resetting) setPhase(Phase.ERROR)
+                    log("[dsh-app] root session ended without cleanup confirmation", "system")
+                    if (!resetting) DshService.postStoppedAlert(app)
+                } else if (publishStartupFailure(source.startupError, ownerReleased = true)) {
+                    // A token/port deadline remains a launch error even when native stop succeeds.
+                    if (!resetting) DshService.postStoppedAlert(app)
+                } else if (code != 0) {
+                    error = "root session failed (code $code); owned workload cleanup confirmed"
+                    if (!resetting) { setPhase(Phase.ERROR); DshService.postStoppedAlert(app) }
+                    log("[dsh-app] root session failed after confirmed cleanup; explicit start required", "system")
+                } else {
+                    error = null
+                    if (!resetting) setPhase(Phase.INSTALLED)
+                    log("[dsh-app] personal root session stopped; explicit start required", "system")
+                }
+                DshService.stopSelfIfRunning(app, runGen, serviceRecovery.runStopOwner)
+                return
+            }
             log("[dsh-app] DSH exited with code $code", "system")
             if (source.tawc && readyAt == null && !expected && stopGen < runGen) {
                 // tawcroot never got DSH up: PRoot from now on with this runtime, no failure card,
@@ -1268,7 +1388,7 @@ class RuntimeController private constructor(private val app: Context) : DshProce
             } else {
                 phase = Phase.INSTALLED
                 try {
-                    start(pendingEnv, pendingPhoneStorage)
+                    start(pendingEnv, pendingPhoneStorage, personalRoot = pendingPersonalRoot)
                 } catch (e: Exception) {
                     log("[dsh-app] could not restart $how: ${e.message}", "system")
                     setPhase(Phase.ERROR)
@@ -1310,6 +1430,7 @@ class RuntimeController private constructor(private val app: Context) : DshProce
         private const val K_AUTO_SAFE = "autoSafe"
         private const val K_WORKSPACE_RECOVERY = "workspaceRecovery"
         private const val K_SERVICE_RECOVERY = "serviceRecoveryOptions"
+        private const val K_PERSONAL_ROOT = "personalRootEnabled"
         private const val K_DIRECT_ENGINE = "directEngine"
         /** Runtime version Direct failed to launch with (see [SafePolicy.directLaunchFailed]). */
         private const val K_DIRECT_FAILED = "directEngineFailedRuntime"

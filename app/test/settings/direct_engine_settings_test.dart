@@ -24,6 +24,14 @@ class _Runtime extends LocalRuntimeController {
 
 class _Bridge extends RuntimeBridge {
   final changes = <bool>[];
+  final rootChanges = <bool>[];
+  @override
+  Future<void> setPersonalRoot(bool enabled) async {
+    rootChanges.add(enabled);
+    if (fail) throw StateError('native rejected transition');
+    if (pending case final future?) await future.future;
+  }
+
   Completer<void>? pending;
   bool fail = false;
   @override
@@ -39,7 +47,7 @@ class _Bridge extends RuntimeBridge {
 }
 
 void main() {
-  const stopped = RuntimeStatus(phase: RuntimePhase.installed, directEngineAvailable: true);
+  const stopped = RuntimeStatus(personalRootEnabled: false, phase: RuntimePhase.installed, directEngineAvailable: true);
 
   Future<void> show(
     WidgetTester tester,
@@ -70,8 +78,74 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  SettingsSwitchTile tile(WidgetTester tester) =>
-      tester.widget<SettingsSwitchTile>(find.byType(SettingsSwitchTile).first);
+  final ordinary = find.byKey(const ValueKey('ordinary-direct-enabled'));
+  final root = find.byKey(const ValueKey('personal-root-enabled'));
+  SettingsSwitchTile tile(WidgetTester tester) => tester.widget<SettingsSwitchTile>(ordinary);
+  SettingsSwitchTile rootTile(WidgetTester tester) => tester.widget<SettingsSwitchTile>(root);
+  Future<void> toggleOrdinary(WidgetTester tester) async {
+    await tester.ensureVisible(ordinary);
+    await tester.tap(find.descendant(of: ordinary, matching: find.byType(Switch)));
+  }
+
+  testWidgets('Root defaults on and takes precedence without erasing the ordinary choice', (tester) async {
+    final runtime = _Runtime(
+      const RuntimeStatus(phase: RuntimePhase.installed, directEngineAvailable: true, directEngineEnabled: true),
+    );
+    final bridge = _Bridge()..pending = Completer<void>();
+    await show(tester, runtime, bridge);
+    expect(rootTile(tester).value, isTrue);
+    expect(tile(tester).value, isTrue);
+    expect(tile(tester).onChanged, isNull);
+    await tester.tap(find.descendant(of: root, matching: find.byType(Switch)));
+    await tester.pump();
+    expect(bridge.rootChanges, [false]);
+    expect(bridge.changes, isEmpty);
+    expect(rootTile(tester).value, isTrue); // Wait for native status, not an optimistic owner change.
+    expect(rootTile(tester).onChanged, isNull);
+    runtime.update(
+      const RuntimeStatus(
+        personalRootEnabled: false,
+        phase: RuntimePhase.installed,
+        directEngineAvailable: true,
+        directEngineEnabled: true,
+      ),
+    );
+    bridge.pending!.complete();
+    await tester.pumpAndSettle();
+    expect(rootTile(tester).value, isFalse);
+    expect(tile(tester).value, isTrue);
+    expect(tile(tester).onChanged, isNotNull);
+  });
+
+  testWidgets('Root failure keeps Root selected and never offers a silent compatible fallback', (tester) async {
+    await show(
+      tester,
+      _Runtime(
+        const RuntimeStatus(
+          phase: RuntimePhase.error,
+          directEngineAvailable: true,
+          directEngineEnabled: true,
+          launchSelectedMode: 'direct',
+          launchFailureReason: 'startFailed',
+        ),
+      ),
+      _Bridge(),
+    );
+    expect(rootTile(tester).value, isTrue);
+    expect(rootTile(tester).onChanged, isNotNull);
+    expect(find.text(lookupL10n(AppLocale.zhCN).phoneReturnCompatible), findsNothing);
+  });
+
+  testWidgets('Root selected in safe mode explains PRoot rescue without changing the preference', (tester) async {
+    await show(
+      tester,
+      _Runtime(const RuntimeStatus(phase: RuntimePhase.installed, mode: EngineMode.safe, safeState: SafeModeState.on)),
+      _Bridge(),
+    );
+    expect(rootTile(tester).value, isTrue);
+    expect(rootTile(tester).subtitle, lookupL10n(AppLocale.zhCN).phoneDirectSafeHint);
+    expect(rootTile(tester).onChanged, isNotNull);
+  });
 
   testWidgets('failed direct launch offers original compatible setter, once', (tester) async {
     final bridge = _Bridge()..pending = Completer<void>();
@@ -79,6 +153,7 @@ void main() {
       tester,
       _Runtime(
         const RuntimeStatus(
+          personalRootEnabled: false,
           phase: RuntimePhase.error,
           directEngineEnabled: true,
           directEngineAvailable: true,
@@ -104,6 +179,7 @@ void main() {
       tester,
       _Runtime(
         const RuntimeStatus(
+          personalRootEnabled: false,
           phase: RuntimePhase.running,
           directEngineEnabled: true,
           directEngineAvailable: true,
@@ -129,6 +205,7 @@ void main() {
       tester,
       _Runtime(
         const RuntimeStatus(
+          personalRootEnabled: false,
           phase: RuntimePhase.installed,
           mode: EngineMode.safe,
           directEngineEnabled: true,
@@ -163,6 +240,7 @@ void main() {
 
   testWidgets('compatibility fallback shows actual method without clearing the saved choice', (tester) async {
     const status = RuntimeStatus(
+      personalRootEnabled: false,
       phase: RuntimePhase.running,
       directEngineAvailable: true,
       directEngineEnabled: true,
@@ -180,6 +258,7 @@ void main() {
     tester,
   ) async {
     const fellBack = RuntimeStatus(
+      personalRootEnabled: false,
       phase: RuntimePhase.installed,
       directEngineAvailable: true,
       launchSelectedMode: 'proot',
@@ -193,12 +272,13 @@ void main() {
     expect(tile(tester).value, isFalse);
     expect(tile(tester).subtitle, l10n.phoneDirectFailedHint);
     expect(find.text(l10n.phoneReturnCompatible), findsNothing);
-    await tester.tap(find.byType(Switch).first);
+    await toggleOrdinary(tester);
     await tester.pumpAndSettle();
     expect(bridge.changes, [true]);
     // Native now reports it on; the last launch's reason no longer explains the switch.
     runtime.update(
       const RuntimeStatus(
+        personalRootEnabled: false,
         phase: RuntimePhase.installed,
         directEngineAvailable: true,
         directEngineEnabled: true,
@@ -217,6 +297,7 @@ void main() {
       tester,
       _Runtime(
         const RuntimeStatus(
+          personalRootEnabled: false,
           phase: RuntimePhase.running,
           directEngineAvailable: true,
           currentExecutionMode: 'proot',
@@ -237,14 +318,19 @@ void main() {
     await show(tester, runtime, bridge);
     expect(tile(tester).value, isFalse);
     expect(tile(tester).onChanged, isNotNull);
-    await tester.tap(find.byType(Switch).first);
+    await toggleOrdinary(tester);
     await tester.pump();
     expect(bridge.changes, [true]);
     expect(tile(tester).onChanged, isNull);
     expect(tile(tester).value, isFalse);
     bridge.pending!.complete();
     runtime.update(
-      const RuntimeStatus(phase: RuntimePhase.installed, directEngineAvailable: true, directEngineEnabled: true),
+      const RuntimeStatus(
+        personalRootEnabled: false,
+        phase: RuntimePhase.installed,
+        directEngineAvailable: true,
+        directEngineEnabled: true,
+      ),
     );
     await tester.pumpAndSettle();
     expect(tile(tester).value, isTrue);
@@ -252,20 +338,27 @@ void main() {
 
   for (final phase in [RuntimePhase.installing, RuntimePhase.starting, RuntimePhase.running, RuntimePhase.stopping]) {
     testWidgets('$phase prevents launch method changes', (tester) async {
-      await show(tester, _Runtime(RuntimeStatus(phase: phase, directEngineAvailable: true)), _Bridge());
+      await show(
+        tester,
+        _Runtime(RuntimeStatus(personalRootEnabled: false, phase: phase, directEngineAvailable: true)),
+        _Bridge(),
+      );
       expect(tile(tester).onChanged, isNull);
+      expect(rootTile(tester).onChanged, isNull);
     });
   }
 
   testWidgets('old runtime cannot enable but an already enabled preference can be turned off', (tester) async {
-    final runtime = _Runtime(const RuntimeStatus(phase: RuntimePhase.installed));
+    final runtime = _Runtime(const RuntimeStatus(personalRootEnabled: false, phase: RuntimePhase.installed));
     final bridge = _Bridge();
     await show(tester, runtime, bridge);
     expect(tile(tester).onChanged, isNull);
-    runtime.update(const RuntimeStatus(phase: RuntimePhase.installed, directEngineEnabled: true));
+    runtime.update(
+      const RuntimeStatus(personalRootEnabled: false, phase: RuntimePhase.installed, directEngineEnabled: true),
+    );
     await tester.pumpAndSettle();
     expect(tile(tester).onChanged, isNotNull);
-    await tester.tap(find.byType(Switch).first);
+    await toggleOrdinary(tester);
     await tester.pumpAndSettle();
     expect(bridge.changes, [false]);
   });
@@ -276,7 +369,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     final bridge = _Bridge()..fail = true;
     await show(tester, _Runtime(stopped), bridge);
-    await tester.tap(find.byType(Switch).first);
+    await toggleOrdinary(tester);
     await tester.pumpAndSettle();
     expect(tile(tester).value, isFalse);
     expect(find.text(lookupL10n(AppLocale.zhCN).phoneDirectChangeFailed), findsOneWidget);
@@ -322,6 +415,7 @@ void main() {
         tester,
         _Runtime(
           const RuntimeStatus(
+            personalRootEnabled: false,
             phase: RuntimePhase.installed,
             mode: EngineMode.safe,
             safeState: SafeModeState.on,
@@ -333,7 +427,7 @@ void main() {
         locale: locale,
         scale: 2,
       );
-      expect(find.text(lookupL10n(locale).phoneDirectSafeHint), findsOneWidget);
+      expect(find.text(lookupL10n(locale).phoneDirectSafeHint), findsNWidgets(2));
       expect(tile(tester).value, isTrue);
       expect(tester.takeException(), isNull);
     });

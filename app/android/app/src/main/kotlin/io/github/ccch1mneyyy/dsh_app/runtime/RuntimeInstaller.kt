@@ -3,6 +3,7 @@ package io.github.ccch1mneyyy.dsh_app.runtime
 import io.github.ccch1mneyyy.dsh_app.i18n.AppStrings
 import io.github.ccch1mneyyy.dsh_app.R
 import android.content.Context
+import android.os.Process
 import android.content.res.AssetManager
 import java.io.File
 import java.nio.channels.FileChannel
@@ -27,6 +28,12 @@ import org.json.JSONObject
  *
  * First install creates the system; upgrades replace only app-owned engine paths.
  * The user's Linux system, package databases and home are never rebuilt implicitly.
+ * Upgrading keeps the user's /root (DSH_HOME, workspaces) from the previous rootfs.
+ * Files the user added outside /root (deployed tools, edited configs, apt
+ * packages incl. their dpkg db) are carried too: [snapshotExtras] diffs the
+ * previous rootfs against the image inventory (`opt/dsh-go/direct/native-addons.json`)
+ * and mirrors the extras into extra.carry before the swap; [restoreExtras]
+ * overlays them onto the fresh rootfs so nothing user-added is lost.
  */
 class RuntimeInstaller(
     private val context: Context,
@@ -124,7 +131,13 @@ class RuntimeInstaller(
             runCatching { File("/proc/self/task/${android.os.Process.myTid()}/status").readText() }.getOrNull())
         onLog("[dsh-app] install group names: " +
             (groupNames.skipped?.let { "skipped ($it)" } ?: "added ${groupNames.added}"))
+        // A name for the App UID and the groups package postinst scripts expect, so
+        // `chgrp`/`getent` work without root in the session. Re-applied on every install.
+        val accounts = appendGuestAccounts(staging, Process.myUid(), Process.myUid())
+        onLog("[dsh-app] install guest accounts: " +
+            (accounts.skipped?.let { "skipped ($it)" } ?: if (accounts.changed) "added" else "unchanged"))
 
+        timed("extras") { snapshotExtras(baseDir) }
         timed("activate") {
             activateRuntimeUpdate(baseDir, manifest.runtimeVersion, manifest.abi, manifest.raw,
                 keepDir, dropKept, sync = { timed("sync") { sync() } }, onLog = onLog)
@@ -299,6 +312,11 @@ private fun finishRootfsInstall(
     val rootfs = File(base, "rootfs")
     listOf("root", "root/workspace", "tmp", "dev", "proc", "sys").forEach { File(rootfs, it).mkdirs() }
     File(rootfs, "tmp").setWritable(true, false)
+    // User files that were outside /root when the upgrade began (tools, configs,
+    // apt state): they won the swap and overlay whatever the image ships there.
+    // Whatever could not be restored stays in extra.carry and the image's own file is kept
+    // (see restoreExtras); this function has no logger, so the next install retries silently.
+    restoreExtras(File(base, "extra.carry"), rootfs)
     // Before the version: until everything kept is back, the runtime reads as not installed.
     if (keep != null) restoreKept(keep, rootfs, dropKept)
     // Sync restored data before publishing a complete ready marker. An interrupted
@@ -474,4 +492,192 @@ private fun File.deleteEmptyDirs() {
     if (isSymlink() || !isDirectory) return
     listFiles()?.forEach { it.deleteEmptyDirs() }
     if (list()?.isEmpty() == true) delete()
+}
+
+// ---------------------------------------------------------------------------
+// Upgrade extras: keep what the user added outside /root across a rootfs swap.
+//
+// The image inventory (`opt/dsh-go/direct/native-addons.json`, generated for the
+// direct engine) lists every file the runtime ships with its sha256. Anything
+// under the scan roots that is absent from the list or hashes differently is
+// user-added (tools copied in, configs edited, apt packages + their db) and is
+// moved into extra.carry/<rel> before the swap, then overlaid back by
+// [restoreExtras]. Missing inventory still carries usr/local plus user carry-paths.
+// All moves are renames inside filesDir/runtime: atomic, same volume, labels kept.
+
+private const val EXTRAS_CARRY_DIR = "extra.carry"
+
+/** `opt/dsh-go/direct/native-addons.json` relative to the rootfs. */
+private const val EXTRAS_INVENTORY = "opt/dsh-go/direct/native-addons.json"
+
+/**
+ * Optional extra carry list: one rootfs-relative path per line in
+ * `root/.dsh/dsh-go/carry-paths` (comments `#`, blanks skipped). Each listed
+ * entry is carried whole, whatever the inventory says — the escape hatch for
+ * tools outside the scan roots.
+ */
+private const val EXTRAS_PATHS_FILE = "root/.dsh/dsh-go/carry-paths"
+
+/** Subtrees diffed file-by-file against the inventory. `usr` + `var` cover apt. */
+private val EXTRAS_SCAN_ROOTS = listOf("usr", "var", "etc", "sbin", "lib", "lib64", "bin")
+
+/** Subtrees where only *added* entries carry (name not in inventory; no hashing). */
+private val EXTRAS_ADDED_ROOTS = listOf("opt")
+
+/**
+ * Trees inside the scan roots not worth diffing (transient or huge caches),
+ * plus the inventory itself: it is not listed in itself, so without the skip it
+ * would carry the OLD list over the new image and poison the next diff.
+ */
+private val EXTRAS_SKIP = setOf("var/log", "var/tmp", "var/backups", EXTRAS_INVENTORY)
+
+/** Loads the image inventory; empty map when the file is absent or malformed. */
+private fun loadExtrasInventory(rootfs: File): Map<String, String> {
+    val text = try {
+        File(rootfs, EXTRAS_INVENTORY).readText()
+    } catch (_: Exception) {
+        return emptyMap()
+    }
+    val files = HashMap<String, String>(4096)
+    // {"schema":1,"files":{"/path":"hex",...}} — flat pairs, no nested quotes.
+    val entry = Regex("\"(/[^\"]+)\":\"([0-9a-f]{64})\"")
+    for (match in entry.findAll(text)) files[match.groupValues[1].removePrefix("/")] = match.groupValues[2]
+    return files
+}
+
+private fun File.sha256Hex(): String = runCatching {
+    val digest = MessageDigest.getInstance("SHA-256")
+    inputStream().use { input ->
+        val buffer = ByteArray(1 shl 16)
+        var read: Int
+        while (input.read(buffer).also { read = it } >= 0) digest.update(buffer, 0, read)
+    }
+    digest.digest().joinToString("") { "%02x".format(it) }
+}.getOrDefault("")
+
+/**
+ * Moves [src] (any entry: file, symlink, whole dir) into [carry] under [rel],
+ * returning false when that carry slot is already taken. A dir that cannot move
+ * whole is walked leaf by leaf so a partially carried tree still wins slots.
+ */
+private fun carryEntry(src: File, rel: String, carry: File): Boolean {
+    val slot = File(carry, rel)
+    if (slot.present()) return false
+    if (src.isSymlink() || src.isFile) {
+        slot.parentFile?.mkdirs()
+        return src.renameTo(slot)
+    }
+    if (src.isDirectory) {
+        slot.parentFile?.mkdirs()
+        if (src.renameTo(slot)) return true
+        // Directory carries a pre-carried file inside: merge leaf by leaf.
+        var moved = false
+        src.walkTopDown().forEach { leaf ->
+            if (leaf == src) return@forEach
+            val sub = "$rel/${leaf.relativeTo(src).invariantSeparatorsPath}"
+            if (leaf.isDirectory && !leaf.isSymlink()) {
+                File(carry, sub).mkdirs()
+            } else if (carryEntry(leaf, sub, carry)) {
+                moved = true
+            }
+        }
+        src.deleteEmptyDirs()
+        return moved
+    }
+    return true
+}
+
+/**
+ * Moves user-added files outside /root into `base/extra.carry` before the swap;
+ * no-op on first install. Entries already in carry (a previous attempt kept
+ * them) win and are not replaced by whatever the rootfs has at that path now.
+ */
+internal fun snapshotExtras(base: File) {
+    val rootfs = File(base, "rootfs")
+    if (!rootfs.isDirectory) return
+    val carry = File(base, EXTRAS_CARRY_DIR)
+    val inventory = loadExtrasInventory(rootfs)
+
+    fun isExtra(rel: String, entry: File, addedOnly: Boolean): Boolean = when {
+        entry.isSymlink() -> rel !in inventory // links carry by name; the image's own links ride along
+        entry.isFile -> {
+            val shipped = inventory[rel]
+            if (shipped == null) true else !addedOnly && entry.sha256Hex() != shipped
+        }
+        else -> false
+    }
+
+    fun scan(dir: File, rel: String, addedOnly: Boolean) {
+        if (rel in EXTRAS_SKIP) return
+        val children = dir.listFiles() ?: return
+        for (child in children) {
+            val sub = if (rel.isEmpty()) child.name else "$rel/${child.name}"
+            if (sub in EXTRAS_SKIP) continue
+            if (isExtra(sub, child, addedOnly)) {
+                carryEntry(child, sub, carry)
+            } else if (child.isDirectory && !child.isSymlink()) {
+                scan(child, sub, addedOnly)
+            }
+        }
+    }
+
+    // Strict diffs where the inventory exists; usr/local always carries (it is
+    // the documented place for user tools even without an inventory file).
+    if (inventory.isEmpty()) {
+        File(rootfs, "usr/local").takeIf { it.isDirectory }?.let { scan(it, "usr/local", addedOnly = true) }
+    } else {
+        for (root in EXTRAS_SCAN_ROOTS) File(rootfs, root).takeIf { it.isDirectory }?.let { scan(it, root, addedOnly = false) }
+        for (root in EXTRAS_ADDED_ROOTS) File(rootfs, root).takeIf { it.isDirectory }?.let { scan(it, root, addedOnly = true) }
+    }
+
+    // User-declared carry paths (whole entries; survives as long as /root does).
+    try {
+        File(rootfs, EXTRAS_PATHS_FILE).readLines().forEach { raw ->
+            val rel = raw.trim().removePrefix("/")
+            if (rel.isEmpty() || rel.startsWith("#") || rel.startsWith("root/") || ".." in rel.split('/')) return@forEach
+            File(rootfs, rel).takeIf { it.present() }?.let { carryEntry(it, rel, carry) }
+        }
+    } catch (_: Exception) {
+        // Missing or unreadable list: the scan roots still carry the common cases.
+    }
+}
+
+/**
+ * Overlays `base/extra.carry` onto the fresh [rootfs] (carried files win over the
+ * image's at their path), then removes the empty carry tree. Called from
+ * [activateRootfs] before the version marker, so an interrupted restore reruns.
+ */
+private fun restoreExtras(carry: File, rootfs: File): List<String> {
+    if (!carry.isDirectory) return emptyList()
+    val kept = mutableListOf<String>()
+    carry.walkTopDown().forEach { leaf ->
+        if (leaf == carry) return@forEach
+        val rel = leaf.relativeTo(carry).invariantSeparatorsPath
+        val target = File(rootfs, rel)
+        if (leaf.isDirectory && !leaf.isSymlink()) {
+            target.mkdirs()
+        } else {
+            target.parentFile?.mkdirs()
+            // Restore by copying over the image's file, so a failed restore leaves the
+            // image copy in place instead of deleting it. (Observed on the 1.0.14
+            // upgrade: usr/local/bin/dpkg vanished because the old code removed the
+            // target first and the rename then failed.)
+            val restored = runCatching {
+                if (leaf.isSymlink()) {
+                    val link = Files.readSymbolicLink(leaf.toPath())
+                    target.deleteRecursivelySafely()
+                    Files.createSymbolicLink(target.toPath(), link)
+                } else {
+                    leaf.copyTo(target, overwrite = true)
+                }
+            }.isSuccess
+            if (restored) {
+                leaf.deleteRecursivelySafely()
+            } else {
+                kept += rel
+            }
+        }
+    }
+    carry.deleteEmptyDirs()
+    return kept
 }

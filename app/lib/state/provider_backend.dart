@@ -25,7 +25,7 @@ abstract class ProviderBackend {
   /// Configuration diagnostics by route (`llm/listConfigurableProviders`).
   Future<Map<String, String>> diagnostics();
 
-  Future<ProviderSettings> create(ProviderProfile profile);
+  Future<ProviderSettings> create(ProviderProfile profile, {int? expectedRevision});
 
   Future<ProviderSettings> update(
     String id, {
@@ -35,6 +35,7 @@ abstract class ProviderBackend {
     String? apiKeyEnv,
     List<ProviderModelSpec>? models,
     Map<String, String>? headers,
+    int? streamIdleTimeoutMs,
     int? expectedRevision,
   });
 
@@ -52,12 +53,7 @@ abstract class ProviderBackend {
 
   /// Drops one model override, back to the catalog's figure. [last] also
   /// removes the then-empty `modelOverrides` dict.
-  Future<ProviderSettings> clearModelOverride(
-    String route,
-    String modelId, {
-    bool last = false,
-    int? expectedRevision,
-  });
+  Future<ProviderSettings> clearModelOverride(String route, String modelId, {bool last = false, int? expectedRevision});
 
   Future<void> storeKey(String ref, String key);
 
@@ -111,7 +107,8 @@ class ClientProviderBackend implements ProviderBackend {
   };
 
   @override
-  Future<ProviderSettings> create(ProviderProfile profile) => client.saveProvider(profile);
+  Future<ProviderSettings> create(ProviderProfile profile, {int? expectedRevision}) =>
+      client.saveProvider(profile, expectedRevision: expectedRevision);
 
   @override
   Future<ProviderSettings> update(
@@ -122,6 +119,7 @@ class ClientProviderBackend implements ProviderBackend {
     String? apiKeyEnv,
     List<ProviderModelSpec>? models,
     Map<String, String>? headers,
+    int? streamIdleTimeoutMs,
     int? expectedRevision,
   }) => client.updateProvider(
     id,
@@ -131,6 +129,7 @@ class ClientProviderBackend implements ProviderBackend {
     apiKeyEnv: apiKeyEnv,
     models: models,
     headers: headers,
+    streamIdleTimeoutMs: streamIdleTimeoutMs,
     expectedRevision: expectedRevision,
   );
 

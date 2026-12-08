@@ -12,7 +12,7 @@ try {
   if (rootfs === fileURLToPath(import.meta.url)) throw new Error('preload is outside its runtime path');
   const config = JSON.parse(fs.readFileSync(`${rootfs}/opt/dsh-app/direct/config.json`, 'utf8'));
   if (config.schema !== 2 || config.rootfs !== rootfs) throw new Error('direct launch configuration does not match this rootfs');
-  const paths = createPaths(rootfs, config.mounts);
+  const paths = createPaths(rootfs, config.mounts, { chroot: process.env.DSH_GO_CHROOT === '1' });
   // Existing PRoot fake hard links require PRoot's filesystem semantics. The
   // Android planner falls back before launch; this closes the preparation race
   // and also protects child node launches after a guest command creates one.

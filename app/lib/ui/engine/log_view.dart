@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show MatrixUtils, RenderBox, SelectedContent;
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -17,7 +18,7 @@ export '../../diagnostics/ansi.dart';
 ///
 /// [terminal] draws it as a bare dark terminal (dark palette in both themes,
 /// no well of its own) for [TerminalCard].
-class LogView extends StatelessWidget {
+class LogView extends StatefulWidget {
   const LogView({super.key, required this.lines, this.emptyText, this.terminal = false});
 
   final List<String> lines;
@@ -25,33 +26,155 @@ class LogView extends StatelessWidget {
   final bool terminal;
 
   @override
+  State<LogView> createState() => _LogViewState();
+}
+
+class _LogViewState extends State<LogView> {
+  late List<String> _lines = List.of(widget.lines);
+  bool _hasSelection = false;
+  final _viewportKey = GlobalKey();
+  final _selectionKey = GlobalKey<SelectionAreaState>();
+  Offset? _menuPosition;
+  int _selectionRequest = 0;
+
+  Future<void> _selectAllAfterLayout(SelectableRegionState region, VoidCallback selectAll) async {
+    final request = ++_selectionRequest;
+    // SDK selectAll clears and immediately reselects offstage keep-alive rows.
+    // Let the list's next layout release those rows before forwarding the action.
+    region.clearSelection();
+    await WidgetsBinding.instance.endOfFrame;
+    // Nested SelectionContainers finish registering in post-frame microtasks.
+    // Forward in the next event turn, after that queue has drained.
+    await Future<void>(() {});
+    if (!mounted || !region.mounted || request != _selectionRequest || _hasSelection) return;
+    if (!Focus.of(region.context).hasFocus) return;
+    selectAll();
+  }
+
+  Widget _buildContextMenu(BuildContext menuContext, SelectableRegionState region) {
+    // A selected, kept-alive list row can lose its end geometry offstage.
+    // Flutter 3.47's default contextMenuAnchors still unwraps endGlyphHeight.
+    // Keep the SDK actions, but anchor to our viewport, never selection geometry.
+    final media = MediaQuery.of(menuContext);
+    final screen = Rect.fromLTRB(
+      media.padding.left,
+      media.padding.top,
+      media.size.width - media.padding.right,
+      media.size.height -
+          (media.viewInsets.bottom > media.padding.bottom ? media.viewInsets.bottom : media.padding.bottom),
+    );
+    var bounds = screen;
+    Offset? pointer;
+    final viewport = _viewportKey.currentContext?.findRenderObject();
+    if (viewport is RenderBox && viewport.attached && viewport.hasSize) {
+      final rect = MatrixUtils.transformRect(viewport.getTransformTo(null), Offset.zero & viewport.size);
+      if (rect.isFinite && rect.overlaps(screen)) bounds = rect.intersect(screen);
+      if (_menuPosition case final position?) pointer = viewport.localToGlobal(position);
+    }
+    final anchor = pointer != null && pointer.isFinite ? pointer : bounds.center;
+    Offset withinBounds(Offset point) =>
+        Offset(point.dx.clamp(bounds.left, bounds.right), point.dy.clamp(bounds.top, bounds.bottom));
+    return AdaptiveTextSelectionToolbar.buttonItems(
+      buttonItems: region.contextMenuButtonItems.map((item) {
+        final onPressed = item.onPressed;
+        return item.type == ContextMenuButtonType.selectAll && onPressed != null
+            ? item.copyWith(onPressed: () => _selectAllAfterLayout(region, onPressed))
+            : item;
+      }).toList(),
+      anchors: TextSelectionToolbarAnchors(
+        primaryAnchor: withinBounds(anchor - const Offset(0, 12)),
+        secondaryAnchor: withinBounds(anchor + const Offset(0, 12)),
+      ),
+    );
+  }
+
+  @override
+  void didUpdateWidget(LogView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Reversed indices change meaning on every append (and on log-ring trimming).
+    // Keep selectable paragraphs intact until the user clears/copies the selection;
+    // collection and the card's copy-all/share actions still use the latest logs.
+    if (!_hasSelection) _lines = List.of(widget.lines);
+  }
+
+  void _selectionChanged(SelectedContent? content) {
+    final hasSelection = content != null && content.plainText.isNotEmpty;
+    if (hasSelection) _selectionRequest++;
+    if (_hasSelection == hasSelection) return;
+    _hasSelection = hasSelection;
+    if (!hasSelection) setState(() => _lines = List.of(widget.lines));
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final lines = _lines;
+    final terminal = widget.terminal;
     final l10n = context.l10n;
     final colors = terminal ? TerminalCard.colorsOf(context) : DshColors.of(context);
     final accent = terminal ? TerminalPalette.of(context).accent : Theme.of(context).colorScheme.primary;
     final base = AppType.monoSmall(color: colors.codeWellFg);
     final body = lines.isEmpty
         ? Center(
-            child: Text(emptyText ?? l10n.phoneLogEmpty, style: base.copyWith(color: colors.textTertiary)),
+            child: Text(widget.emptyText ?? l10n.phoneLogEmpty, style: base.copyWith(color: colors.textTertiary)),
           )
-        : SelectionArea(
-            selectionControls: glassSelectionControls,
-            child: ListView.builder(
-              reverse: true,
-              padding: terminal ? const EdgeInsets.fromLTRB(16, 4, 16, 14) : const EdgeInsets.fromLTRB(14, 12, 14, 12),
-              itemCount: lines.length,
-              itemBuilder: (context, index) {
-                final line = stripAnsi(lines[lines.length - 1 - index]);
-                final Color color;
-                if (line.startsWith('[dsh-app]')) {
-                  color = accent;
-                } else if (_looksLikeError(line)) {
-                  color = colors.danger;
-                } else {
-                  color = colors.codeWellFg;
-                }
-                return Text(line, style: base.copyWith(color: color));
+        : Actions(
+            actions: {
+              SelectAllTextIntent: CallbackAction<SelectAllTextIntent>(
+                onInvoke: (_) {
+                  final region = _selectionKey.currentState?.selectableRegion;
+                  if (region != null) {
+                    _selectAllAfterLayout(region, () => region.selectAll(SelectionChangedCause.keyboard));
+                  }
+                  return null;
+                },
+              ),
+            },
+            child: Focus(
+              canRequestFocus: false,
+              onFocusChange: (hasFocus) {
+                if (!hasFocus) _selectionRequest++;
               },
+              onKeyEvent: (_, event) {
+                _menuPosition = null; // Keyboard selection has no current pointer.
+                if (event is! KeyUpEvent) _selectionRequest++;
+                return KeyEventResult.ignored;
+              },
+              child: Listener(
+                key: _viewportKey,
+                // Viewport-local, not row-local: scrolling/virtualization cannot
+                // invalidate this point. The SDK owns overlay tracking/disposal.
+                onPointerDown: (event) {
+                  _selectionRequest++;
+                  _menuPosition = event.localPosition;
+                },
+                onPointerMove: (event) => _menuPosition = event.localPosition,
+                onPointerCancel: (_) => _menuPosition = null,
+                child: SelectionArea(
+                  key: _selectionKey,
+                  selectionControls: glassSelectionControls,
+                  contextMenuBuilder: _buildContextMenu,
+                  onSelectionChanged: _selectionChanged,
+                  child: ListView.builder(
+                    reverse: true,
+                    padding: terminal
+                        ? const EdgeInsets.fromLTRB(16, 4, 16, 14)
+                        : const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                    itemCount: lines.length,
+                    itemBuilder: (context, index) {
+                      final line = stripAnsi(lines[lines.length - 1 - index]);
+                      final Color color;
+                      if (line.startsWith('[dsh-app]')) {
+                        color = accent;
+                      } else if (_looksLikeError(line)) {
+                        color = colors.danger;
+                      } else {
+                        color = colors.codeWellFg;
+                      }
+                      return Text(line, style: base.copyWith(color: color));
+                    },
+                  ),
+                ),
+              ),
             ),
           );
     if (terminal) return body;

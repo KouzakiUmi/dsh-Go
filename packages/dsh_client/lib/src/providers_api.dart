@@ -263,13 +263,8 @@ class ModelOverride {
 
   /// This entry with its context length set — or cleared, back to the
   /// catalog's figure, when [value] is null.
-  ModelOverride withContextWindow(int? value) => ModelOverride(
-    name: name,
-    contextWindow: value,
-    maxTokens: maxTokens,
-    input: input,
-    extra: extra,
-  );
+  ModelOverride withContextWindow(int? value) =>
+      ModelOverride(name: name, contextWindow: value, maxTokens: maxTokens, input: input, extra: extra);
 
   Map<String, Object?> toJson() => {
     ...extra,
@@ -294,6 +289,7 @@ class ProviderProfile {
     this.defaultContextWindow,
     this.defaultMaxTokens,
     this.defaultInput,
+    this.streamIdleTimeoutMs,
   });
 
   factory ProviderProfile.fromJson(String route, Object? json) {
@@ -319,6 +315,7 @@ class ProviderProfile {
       defaultContextWindow: asInt(map['defaultContextWindow']),
       defaultMaxTokens: asInt(map['defaultMaxTokens']),
       defaultInput: asList(map['defaultInput'])?.whereType<String>().toList(growable: false),
+      streamIdleTimeoutMs: asInt(map['streamIdleTimeoutMs']),
     );
   }
 
@@ -346,6 +343,9 @@ class ProviderProfile {
   final int? defaultMaxTokens;
   final List<String>? defaultInput;
 
+  /// How long pi-ai waits for the next reply event before abandoning a turn.
+  final int? streamIdleTimeoutMs;
+
   ProviderApi? get protocol => ProviderApi.fromWire(api);
 
   String get label => (displayName == null || displayName!.trim().isEmpty) ? route : displayName!;
@@ -369,6 +369,7 @@ class ProviderProfile {
     'defaultContextWindow': ?defaultContextWindow,
     'defaultMaxTokens': ?defaultMaxTokens,
     'defaultInput': ?defaultInput,
+    'streamIdleTimeoutMs': ?streamIdleTimeoutMs,
   };
 }
 
@@ -526,6 +527,7 @@ extension ProvidersApi on DshClient {
     String? apiKeyEnv,
     List<ProviderModelSpec>? models,
     Map<String, String>? headers,
+    int? streamIdleTimeoutMs,
     int? expectedRevision,
   }) async {
     _checkRoute(route);
@@ -537,6 +539,7 @@ extension ProvidersApi on DshClient {
       if (apiKeyEnv != null) SettingsOp.set(at('apiKeyEnv'), apiKeyEnv),
       if (models != null) SettingsOp.set(at('models'), [for (final m in models) m.toJson()]),
       if (headers != null) SettingsOp.set(at('headers'), headers),
+      if (streamIdleTimeoutMs != null) SettingsOp.set(at('streamIdleTimeoutMs'), streamIdleTimeoutMs),
     ];
     if (ops.isEmpty) throw ArgumentError('nothing to update');
     final section = await mutateSettings(piAiSettingsNs, ops, expectedRevision: expectedRevision);

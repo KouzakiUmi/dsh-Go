@@ -167,6 +167,39 @@ class GuestFilesTest {
         }
     }
 
+    @Test fun hostSpelledPathsInsideRootfsResolveDirectly() {
+        // The direct engine declares physical paths: present/linked artifacts
+        // arrive already host-spelled, exactly where PRoot would map them.
+        val image = file("root/workspace/image.png")
+        for (root in listOf(root.absolutePath, root.canonicalPath)) {
+            val actual = resolve("$root/root/workspace/image.png")
+            assertNotNull(root, actual)
+            actual!!
+            assertEquals(root, image.canonicalFile, actual.canonicalFile)
+        }
+    }
+
+    @Test fun hostSpelledRootfsAliasPathsResolve() {
+        val image = file("root/workspace/image.png")
+        val alias = rootAlias()
+        assertResolved(image, "${alias.absolutePath}/root/workspace/image.png", alias)
+    }
+
+    @Test fun hostPathsOutsideRootfsAndSiblingDecoysAreRejected() {
+        file("root/workspace/image.png")
+        // Same prefix string but not a rootfs spelling: must not resolve as host.
+        val decoy = File("${root.absolutePath}-sibling/root/workspace/image.png").apply {
+            parentFile.mkdirs()
+            writeText("outside rootfs")
+        }
+        assertNull(resolve("${root.absolutePath}-sibling/root/workspace/image.png"))
+        // A host path outside the rootfs is not a local-engine file.
+        val outside = File(phone, "outside.png").apply { writeText("outside") }
+        assertNull(resolve(outside.absolutePath))
+        // Missing host-spelled files still report missing, not an accidental hit.
+        assertNull(resolve("${root.absolutePath}/root/workspace/missing.png"))
+    }
+
     @Test fun sharedStorageAbsoluteLinksAndSdcardMappingStillResolve() {
         val actual = File(phone, "images/image.png").apply {
             parentFile.mkdirs()

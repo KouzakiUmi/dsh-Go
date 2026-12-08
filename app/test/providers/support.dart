@@ -106,7 +106,7 @@ class FakeProviderBackend implements ProviderBackend {
   Future<Map<String, String>> diagnostics() async => diagnosticsByRoute;
 
   @override
-  Future<ProviderSettings> create(ProviderProfile profile) async {
+  Future<ProviderSettings> create(ProviderProfile profile, {int? expectedRevision}) async {
     calls.add(('create', profile.toJson()..['route'] = profile.route));
     profiles
       ..removeWhere((p) => p.route == profile.route)
@@ -124,6 +124,7 @@ class FakeProviderBackend implements ProviderBackend {
     String? apiKeyEnv,
     List<ProviderModelSpec>? models,
     Map<String, String>? headers,
+    int? streamIdleTimeoutMs,
     int? expectedRevision,
   }) async {
     calls.add((
@@ -136,6 +137,7 @@ class FakeProviderBackend implements ProviderBackend {
         'apiKeyEnv': ?apiKeyEnv,
         'headers': ?headers,
         if (models != null) 'models': [for (final m in models) m.toJson()],
+        'streamIdleTimeoutMs': ?streamIdleTimeoutMs,
         'expectedRevision': ?expectedRevision,
       },
     ));
@@ -153,6 +155,7 @@ class FakeProviderBackend implements ProviderBackend {
       defaultContextWindow: old.defaultContextWindow,
       defaultMaxTokens: old.defaultMaxTokens,
       defaultInput: old.defaultInput,
+      streamIdleTimeoutMs: streamIdleTimeoutMs ?? old.streamIdleTimeoutMs,
     );
     revision++;
     return _settings;
@@ -167,12 +170,7 @@ class FakeProviderBackend implements ProviderBackend {
   }) async {
     calls.add((
       'setModelOverride',
-      {
-        'route': route,
-        'modelId': modelId,
-        'override': override.toJson(),
-        'expectedRevision': ?expectedRevision,
-      },
+      {'route': route, 'modelId': modelId, 'override': override.toJson(), 'expectedRevision': ?expectedRevision},
     ));
     final i = profiles.indexWhere((p) => p.route == route);
     if (i < 0) throw StateError('no $route route');
@@ -204,20 +202,20 @@ class FakeProviderBackend implements ProviderBackend {
     return _settings;
   }
 
-  static ProviderProfile _withOverrides(ProviderProfile old, Map<String, ModelOverride> overrides) =>
-      ProviderProfile(
-        route: old.route,
-        displayName: old.displayName,
-        api: old.api,
-        baseUrl: old.baseUrl,
-        apiKeyEnv: old.apiKeyEnv,
-        models: old.models,
-        headers: old.headers,
-        modelOverrides: overrides,
-        defaultContextWindow: old.defaultContextWindow,
-        defaultMaxTokens: old.defaultMaxTokens,
-        defaultInput: old.defaultInput,
-      );
+  static ProviderProfile _withOverrides(ProviderProfile old, Map<String, ModelOverride> overrides) => ProviderProfile(
+    route: old.route,
+    displayName: old.displayName,
+    api: old.api,
+    baseUrl: old.baseUrl,
+    apiKeyEnv: old.apiKeyEnv,
+    models: old.models,
+    headers: old.headers,
+    modelOverrides: overrides,
+    defaultContextWindow: old.defaultContextWindow,
+    defaultMaxTokens: old.defaultMaxTokens,
+    defaultInput: old.defaultInput,
+    streamIdleTimeoutMs: old.streamIdleTimeoutMs,
+  );
 
   @override
   Future<ProviderSettings> remove(String id, {int? expectedRevision}) async {

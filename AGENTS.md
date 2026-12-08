@@ -2,6 +2,10 @@
 
 dsh-Go 是 DeepSeek Harness 的手机应用：Flutter 原生界面 + 纯 Dart 客户端 + 打过补丁的 DSH 引擎运行时。Android 版在 PRoot 里运行 `dsh web`；鸿蒙版共用同一套 Dart，宿主是 ArkTS（`app/ohos/`），引擎跑在 App 进程内的 Node 里（`runtime/ohos/`，见 [docs/architecture.md §3B](docs/architecture.md)）。改动前先读 [CONTRIBUTING.md](CONTRIBUTING.md)（贡献与验证契约）与 [docs/architecture.md](docs/architecture.md)。
 
+## 个人 Root 派生
+
+本目录是基于 Magpie 1.7.0 适配版的独立 Root 宿主，不在 Magpie 源树内构建 Root。Root 现状、签名、运行时与设备约束以 `../dsh-go-root/README.md`、`../dsh-go-root/docs/design.md` 和 `../dsh-go-root/docs/development.md` 为准；本页其余上游规则继续适用。Root 改动必须同步到 `../dsh-go-root` 的补丁/文档，不能把临时设备修改当作最终实现。
+
 ## 仓库布局
 
 ```

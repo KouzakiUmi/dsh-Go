@@ -37,6 +37,23 @@ test('actual mounts control storage and the most specific hidden mount wins', ()
   assert.equal(on.containsExecutionPath('/runtime/empty/a'), true);
   assert.equal(on.containsExecutionPath('/storage/emulated/0/a'), true);
   assert.equal(on.containsExecutionPath('/storage-other/a'), false);
+  const chroot = createPaths('/runtime', [
+    { host: '/system', guest: '/system' },
+    { host: '/storage/emulated/0', guest: '/sdcard' },
+    { host: '/storage', guest: '/storage' },
+  ], { chroot: true });
+  // A chroot binds every declared mount at its guest spelling. The Android host
+  // spelling must not be reintroduced: /sdcard would become /storage/emulated/0,
+  // whose /storage parent the downgraded session cannot traverse.
+  assert.equal(chroot.toHost('/sdcard/a'), '/sdcard/a');
+  assert.equal(chroot.toHost('/storage/emulated/0/a'), '/sdcard/a');
+  assert.equal(chroot.toHost('/system/bin/sh'), '/system/bin/sh');
+  assert.equal(chroot.toHost('/opt/dsh/node.js'), '/runtime/opt/dsh/node.js');
+  assert.equal(chroot.containsExecutionPath('/sdcard/a'), true);
+  assert.equal(chroot.containsExecutionPath('/storage/emulated/0/a'), true);
+  assert.equal(chroot.containsExecutionPath('/system/bin/sh'), true);
+  // Everything absolute resolves inside the session, including rootfs spellings.
+  assert.equal(chroot.containsExecutionPath('/storage-other/a'), true);
 });
 
 test('native symlink outside the execution world is refused for existing and missing targets', async () => {

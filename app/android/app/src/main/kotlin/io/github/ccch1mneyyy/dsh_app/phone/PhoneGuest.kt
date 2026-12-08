@@ -221,14 +221,18 @@ export function apply(ctx) {
 const fs = require('fs')
 const net = require('net')
 
-const CONFIG = process.argv[2] || '/var/lib/dsh-app/phone/bridge.json'
+const configPath = process.argv[2] || '/var/lib/dsh-app/phone/bridge.json'
+// Direct Node is not chrooted: map this typed App config path, not arbitrary fs calls or argv.
+const direct = globalThis[Symbol.for('dsh.go.direct')]
+const CONFIG = direct && typeof direct.toHost === 'function' ? direct.toHost(configPath) : configPath
 function say (line) { try { process.stderr.write('[phone-relay] ' + line + '\n') } catch (e) {} }
 
 let cfg
 try {
   cfg = JSON.parse(fs.readFileSync(globalThis[Symbol.for('dsh.go.direct')]?.toHost(CONFIG) ?? CONFIG, 'utf8'))
 } catch (e) {
-  say('phone control is not available (' + CONFIG + ': ' + (e.code || e.message) + ')')
+  // JSON parser messages can contain private config bytes; report only a fixed reason.
+  say('phone control is not available (' + CONFIG + ': ' + (e.code || 'invalidConfig') + ')')
   process.exit(1)
 }
 const targets = []

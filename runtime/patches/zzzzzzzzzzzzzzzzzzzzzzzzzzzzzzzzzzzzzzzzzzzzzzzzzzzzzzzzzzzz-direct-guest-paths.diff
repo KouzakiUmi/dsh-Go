@@ -1,0 +1,161 @@
+# dsh-go-root direct engine: browse picker and workspace registry translate
+# guest (PRoot-view) paths through the dsh.go.direct adapter at fs boundaries.
+# Records and callers keep guest spelling; no-op without the adapter (proot).
+--- a/node_modules/@deepseek-ai/dsh-host-directory-picker-browse/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-host-directory-picker-browse/lib/index.js
+@@ -163,9 +163,16 @@
+ 		return this.browseCapability;
+ 	}
+ 	async list(path, signal) {
+-		const home = homedir();
++		// dsh-go-root: under the direct (non-PRoot) launch, guest-spelled paths
++		// like /root and /sdcard do not exist on the host filesystem. Map them
++		// through the runtime adapter and map results back to guest spelling so
++		// the client UI sees the paths it sent.
++		const direct = globalThis[Symbol.for("dsh.go.direct")];
++		const toHost = (value) => direct?.toHost(value) ?? value;
++		const toGuest = (value) => direct?.toGuest(value) ?? value;
++		const home = toHost(homedir());
+ 		if (path !== void 0 && !fullyQualified(path)) throw new DirectoryPickerError("directory-unreadable", path, `cannot list "${path}": not a fully qualified path`);
+-		const target = resolve(path ?? home);
++		const target = resolve(toHost(path ?? home));
+ 		const keep = this.config.maxEntries + 1;
+ 		const window = [];
+ 		let evicted = false;
+@@ -208,22 +215,27 @@
+ 			}
+ 			entries.push(row);
+ 		}
++		const guest = toGuest(target);
+ 		return {
+-			path: target,
+-			home,
+-			crumbs: ancestryCrumbs(target),
+-			entries,
++			path: guest,
++			home: toGuest(home),
++			crumbs: ancestryCrumbs(guest),
++			entries: entries.map((row) => ({ ...row, path: toGuest(row.path) })),
+ 			truncated
+ 		};
+ 	}
+ 	async createDirectory(path, name) {
++		// dsh-go-root: same guest-to-host spelling bridge as list().
++		const direct = globalThis[Symbol.for("dsh.go.direct")];
++		const toHost = (value) => direct?.toHost(value) ?? value;
++		const toGuest = (value) => direct?.toGuest(value) ?? value;
+ 		if (!fullyQualified(path)) throw new DirectoryPickerError("directory-create-failed", path, `cannot create under "${path}": not a fully qualified parent path`);
+-		const parent = resolve(path);
++		const parent = resolve(toHost(path));
+ 		if (name.trim() === "" || name === "." || name === ".." || /[/\\]/.test(name)) throw new DirectoryPickerError("directory-create-failed", join(parent, name), `"${name}" is not a single path segment`);
+ 		const target = join(parent, name);
+ 		try {
+ 			await mkdir(target);
+-			return target;
++			return toGuest(target);
+ 		} catch (error) {
+ 			if (typeof error === "object" && error !== null && "code" in error && error.code === "EEXIST") throw new DirectoryPickerError("directory-exists", target, `${target} already exists`);
+ 			throw new DirectoryPickerError("directory-create-failed", target, `cannot create ${target}: ${messageOf(error)}`);
+--- a/node_modules/@deepseek-ai/dsh-workspace/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-workspace/lib/index.js
+@@ -49,6 +49,24 @@
+ 	if (!fullyQualifiedWorkspacePath(path)) throw new TypeError(`Workspace path is not fully qualified: '${path}'`);
+ 	return await realpath(path);
+ }
++/**
++ * dsh-go-root: bridge guest (PRoot-view) path spellings to the host rootfs
++ * under the direct engine. `toHost` maps a caller-supplied path onto the real
++ * filesystem for stat/realpath; `toGuest` maps a resolved host path back to
++ * the spelling callers and stored records use. No adapter outside direct
++ * mode, where both become identities.
++ */
++const dshGoDirect = () => globalThis[Symbol.for("dsh.go.direct")];
++const toHostPath = (path) => dshGoDirect()?.toHost(path) ?? path;
++const toGuestPath = (path) => dshGoDirect()?.toGuest(path) ?? path;
++/** Canonicalize a caller-spelled path through the host filesystem. */
++async function realpathNormalizeHost(path) {
++	return await realpathNormalize(toHostPath(path));
++}
++/** Canonicalize a caller-spelled path, then spell the canon back as guest. */
++async function realpathNormalizeGuest(path) {
++	return toGuestPath(await realpathNormalizeHost(path));
++}
+ //#endregion
+ //#region lib/types/entity.js
+ /**
+@@ -113,12 +131,14 @@
+ 			const header = await this.host.readSessionHeader(sessionId);
+ 			if (header.cwd === void 0) throw new Error(`cannot attach session '${sessionId}' to workspace '${this.record.path}': its stored header carries no cwd to validate against`);
+ 			let cwd;
++			let hostCwd;
+ 			try {
+-				cwd = await realpathNormalize(header.cwd);
++				hostCwd = await realpathNormalizeHost(header.cwd);
++				cwd = toGuestPath(hostCwd);
+ 			} catch (error) {
+ 				throw new Error(`cannot attach session '${sessionId}' to workspace '${this.record.path}': its cwd '${header.cwd}' does not resolve, so it cannot be validated`, { cause: error });
+ 			}
+-			if (!(await stat(cwd)).isDirectory()) throw new Error(`cannot attach session '${sessionId}' to workspace '${this.record.path}': its cwd '${header.cwd}' is not a directory`);
++			if (!(await stat(hostCwd)).isDirectory()) throw new Error(`cannot attach session '${sessionId}' to workspace '${this.record.path}': its cwd '${header.cwd}' is not a directory`);
+ 			if (cwd !== this.record.path) throw new Error(`cannot attach session '${sessionId}' to workspace '${this.record.path}': its cwd resolves to '${cwd}'`);
+ 			this.host.rememberSessionPath(sessionId, cwd);
+ 		}
+@@ -153,7 +173,7 @@
+ 	}
+ 	async status() {
+ 		try {
+-			return (await stat(this.record.path)).isDirectory() ? "ok" : "missing-dir";
++			return (await stat(toHostPath(this.record.path))).isDirectory() ? "ok" : "missing-dir";
+ 		} catch {
+ 			return "missing-dir";
+ 		}
+@@ -426,9 +446,9 @@
+ 	* @returns the existing or newly durable workspace.
+ 	*/
+ 	async create(path, title) {
+-		const canonical = await realpathNormalize(path);
+-		if (!(await stat(canonical)).isDirectory()) throw new Error(`cannot create a workspace at '${canonical}': path is not a directory`);
+-		return await this.enqueueOperation(() => this.createCanonical(canonical, title));
++		const hostCanonical = await realpathNormalizeHost(path);
++		if (!(await stat(hostCanonical)).isDirectory()) throw new Error(`cannot create a workspace at '${hostCanonical}': path is not a directory`);
++		return await this.enqueueOperation(() => this.createCanonical(toGuestPath(hostCanonical), title));
+ 	}
+ 	/**
+ 	* Initialize the default Workspace only while both the registry and Session
+@@ -451,8 +471,9 @@
+ 			if (state.workspaceIds.length > 0 || state.archivedSessionIds.length > 0 || sessions.list().length > 0 || (await this.listStoredHeaders()).length > 0) return void 0;
+ 			const path = await resolveDirectory();
+ 			if (!fullyQualifiedWorkspacePath(path)) throw new TypeError(`Workspace path is not fully qualified: '${path}'`);
+-			await mkdir(path, { recursive: true });
+-			const canonical = await realpathNormalize(path);
++			const hostPath = toHostPath(path);
++			await mkdir(hostPath, { recursive: true });
++			const canonical = toGuestPath(await realpathNormalize(hostPath));
+ 			if ((await this.listStoredHeaders()).length > 0 || sessions.list().length > 0) return void 0;
+ 			return this.createCanonical(canonical, defaultWorkspaceTitle(path), true);
+ 		});
+@@ -656,7 +677,7 @@
+ 	* @returns the workspace owning the canonical path, when one exists.
+ 	*/
+ 	async resolveByPath(path) {
+-		const canonical = await realpathNormalize(path);
++		const canonical = await realpathNormalizeGuest(path);
+ 		for (const entity of this.entities.values()) if (entity.path === canonical) return entity;
+ 	}
+ 	async createCanonical(canonical, title, firstUse = false) {
+@@ -902,12 +923,12 @@
+ 			return;
+ 		}
+ 		try {
+-			const path = await realpathNormalize(header.cwd);
+-			if (!(await stat(path)).isDirectory()) {
++			const hostPath = await realpathNormalizeHost(header.cwd);
++			if (!(await stat(hostPath)).isDirectory()) {
+ 				this.invalidSessionPaths.set(header.id, `cwd '${header.cwd}' is not a directory`);
+ 				return;
+ 			}
+-			this.sessionPaths.set(header.id, path);
++			this.sessionPaths.set(header.id, toGuestPath(hostPath));
+ 			this.invalidSessionPaths.delete(header.id);
+ 		} catch (error) {
+ 			if (fullyQualifiedWorkspacePath(header.cwd) && error instanceof Error && "code" in error && error.code === "ENOENT") this.missingSessionPaths.add(header.id);

@@ -1,0 +1,7 @@
+// chroot 会话以 App UID 运行（CapEff=0），dpkg 默认要求 euid 0，`apt-get install`
+// 会以 "requested operation requires superuser privilege" 结束。
+// --force-not-root 让 dpkg 接受该身份：装出的文件归 App UID，maintainer 脚本以同一
+// 身份执行。需要真 root 的动作（adduser/addgroup、systemd unit、setuid、内核模块）
+// 仍然会失败并让该包停在 iF，遇到时用 `apt-get purge <包名>` 收尾。
+// 与 99dsh-app-proot 共存：apt 读取整个 apt.conf.d 目录，两份互不冲突。
+Dpkg::Options { "--force-not-root"; };

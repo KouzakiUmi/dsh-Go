@@ -8530,12 +8530,16 @@
   "phoneSystemIslandOff": "需先在通知设置开启「实时活动」，未开启时仍显示悬浮条",
   "phoneSystemIslandUnsupported": "这台手机没有可用的系统灵动岛，用悬浮条",
   "phoneDeveloperOptions": "开发者选项",
+  "phonePersonalRootStart": "默认使用 Root 启动",
+  "phonePersonalRootHint": "主页启动和打开 App 时自动启动均使用 Root，失败会报错，不自动退回普通启动。需已安装固定原生看护；App 进程结束后会停止。关闭后沿用下方普通启动设置；两项均关闭即使用普通 PRoot。",
+  "phonePersonalRootConfirm": "Root 启动优先，下方直接启动选项暂不生效。关闭 Root 后恢复原普通启动设置；关闭直接启动即可选择 PRoot。",
+  "phonePersonalRootFailed": "未能启动 root 会话，请查看引擎状态；不要清除数据或强行删除活动标记。",
   "phoneDirectEngine": "直接启动本机引擎",
   "phoneDirectHint": "实验功能，默认关闭，下次启动生效。\n\n部分机型（如 Android 16）会拦截直接启动，届时自动回退兼容启动，数据不受影响。",
   "phoneDirectFailedHint": "直接启动未成功，已自动切回兼容启动。停掉引擎后可重新打开再试。",
   "phoneDirectCompatibleHint": "本次已回退兼容启动（原因见上）；选项保留，下次启动再试。",
   "phoneDirectStopFirst": "请先停止本机引擎，再切换启动方式。",
-  "phoneDirectSafeHint": "安全模式使用兼容启动；恢复正常模式后应用此选项。",
+  "phoneDirectSafeHint": "安全模式固定使用 PRoot 兼容启动进行救援，不是 Root 失败后的自动回退。恢复正常模式后重新应用 Root 或普通启动设置。",
   "phoneDirectNeedsRuntime": "此选项需要支持直接启动的运行环境。",
   "phoneDirectChangeFailed": "未能切换启动方式，请停止本机引擎后重试。",
   "phoneTawcEngine": "tawcroot 加速启动",
@@ -9320,8 +9324,6 @@
   "pluginConfigAdvanced": "高级",
   "pluginConfigSearchHint": "搜索设置",
   "pluginConfigNoMatch": "没有匹配的设置",
-  "pluginConfigOpenWeb": "在网页版设置",
-  "pluginConfigOpenWebHint": "插件自带的设置页",
   "pluginConfigResetAll": "全部恢复默认",
   "pluginConfigResetAllTitle": "全部恢复默认？",
   "pluginConfigReset": "恢复",
@@ -18200,6 +18202,64 @@
   "viewAudioBack": "后退 15 秒",
   "viewAudioForward": "前进 15 秒",
   "viewPlaybackSpeed": "播放速度",
+  "magpieConnectTitle": "接入 Magpie Go",
+  "magpieConnectBody": "读取本机 Magpie 的模型，并在 DSH Go 中写入或更新 Magpie Provider。其他 Provider 保持不变。",
+  "magpieConnecting": "正在读取模型并接入 Magpie…",
+  "magpieConnectUnavailable": "没有从本机 Magpie 读到模型，请先启动 Magpie Go。",
+  "magpieConnectSuccess": "已接入 Magpie，发现 {count} 个模型。",
+  "@magpieConnectSuccess": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "magpieConnectFailed": "无法接入 Magpie：{error}",
+  "@magpieConnectFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "magpieConnectApi": "按 API 导入",
+  "magpieConnectProvider": "按 Provider 导入",
+  "magpieConnectClean": "导入前清除 Magpie Provider",
+  "magpieConnectCleanHint": "删除全部 Magpie 相关路由后重新导入，用于清理上次导入留下的问题",
+  "magpieConnectConflict": "Magpie 路由在导入期间发生变化，请检查后重试。",
+  "magpieProgressDiscover": "正在读取模型列表…",
+  "magpieProgressReadMeta": "正在读取模型详情…",
+  "magpieProgressWriteRoute": "正在写入 {route}（{count} 个模型）",
+  "@magpieProgressWriteRoute": {
+    "placeholders": {
+      "route": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "magpieProgressRemoveRoute": "正在移除 {route}",
+  "@magpieProgressRemoveRoute": {
+    "placeholders": {
+      "route": {
+        "type": "String"
+      }
+    }
+  },
+  "magpieProgressSaveKey": "正在保存凭据…",
+  "magpieProgressSteps": "第 {done} / {total} 步",
+  "@magpieProgressSteps": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
   "voiceSettingsTitle": "语音",
   "voiceModeAuto": "自动",
   "voiceModeSystem": "系统",

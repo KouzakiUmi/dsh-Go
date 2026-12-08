@@ -195,6 +195,7 @@ class RuntimeStatus {
     this.healthyAt,
     this.networkBlocked = false,
     this.networkBlockedAt,
+    this.personalRootEnabled = true,
     this.directEngineEnabled = false,
     this.directEngineAvailable = false,
     this.directEngineActive = false,
@@ -271,7 +272,10 @@ class RuntimeStatus {
   /// When the latest such block started; kept after it lifts.
   final DateTime? networkBlockedAt;
 
-  /// App-local launch option. Unknown/older runtimes remain on the default path.
+  /// Native persisted owner choice for normal starts. Safe rescue remains explicitly PRoot.
+  final bool personalRootEnabled;
+
+  /// Ordinary (non-Root) launch preference, retained while Root takes precedence.
   final bool directEngineEnabled;
   final bool directEngineAvailable;
   final bool directEngineActive;
@@ -305,6 +309,7 @@ class RuntimeStatus {
   final bool continuedRun;
 
   Map<String, Object?> get launchDiagnostics => {
+    'personalRootEnabled': personalRootEnabled,
     'directEngineEnabled': directEngineEnabled,
     'directEngineAvailable': directEngineAvailable,
     'directEngineActive': directEngineActive,
@@ -363,6 +368,7 @@ class RuntimeStatus {
       final num ms => DateTime.fromMillisecondsSinceEpoch(ms.toInt()),
       _ => null,
     },
+    personalRootEnabled: map['personalRootEnabled'] != false,
     directEngineEnabled: map['directEngineEnabled'] == true,
     directEngineAvailable: map['directEngineAvailable'] == true,
     directEngineActive: map['directEngineActive'] == true,
@@ -652,6 +658,13 @@ class RuntimeBridge {
     'visualReplies': visualReplies,
   });
 
+  /// Explicit personal root run. Requires the fixed native supervisor already installed by the owner.
+  /// This is App-owned: losing the private pipe stops the workload; no background auto-attach yet.
+  Future<void> startPersonalRoot({bool phoneStorage = false, bool visualReplies = true}) => _methods.invokeMethod<void>(
+    'startPersonalRoot',
+    {'phoneStorage': phoneStorage, 'mode': EngineMode.normal.name, 'visualReplies': visualReplies},
+  );
+
   Future<LastKnownGood> lastKnownGood() async {
     final map = await _methods.invokeMapMethod<Object?, Object?>('lastKnownGood');
     return map == null ? const LastKnownGood.none() : LastKnownGood.fromMap(map);
@@ -694,7 +707,10 @@ class RuntimeBridge {
   Future<void> setWorkspaceRecovery(bool enabled) =>
       _methods.invokeMethod<void>('setWorkspaceRecovery', {'enabled': enabled});
 
-  /// Takes effect on the next start; native code rejects changes while active.
+  /// Native owner preference; applies to home and auto-start without changing an active process.
+  Future<void> setPersonalRoot(bool enabled) => _methods.invokeMethod<void>('setPersonalRoot', {'enabled': enabled});
+
+  /// Takes effect on the next non-Root start; native code rejects changes while active.
   Future<void> setDirectEngine(bool enabled) => _methods.invokeMethod<void>('setDirectEngine', {'enabled': enabled});
   Future<void> setTawcEngine(bool enabled) => _methods.invokeMethod<void>('setTawcEngine', {'enabled': enabled});
 
@@ -806,6 +822,17 @@ class RuntimeBridge {
     } on PlatformException {
       return null;
     }
+  }
+
+  /// Developer-only staging: exports a non-secret host Plan while the local service is stopped.
+  /// This does not launch, reserve ownership or claim an externally started engine.
+  Future<Map<String, Object?>> exportPersonalRootPlan({int port = 3080}) async {
+    if (port < 1024 || port > 65535) throw ArgumentError.value(port, 'port');
+    final raw = await _methods.invokeMapMethod<String, Object?>('exportPersonalRootPlan', {'port': port});
+    if (raw == null || raw['path'] is! String || raw['uid'] is! int || raw['port'] != port) {
+      throw PlatformException(code: 'root_plan_invalid_response');
+    }
+    return Map<String, Object?>.unmodifiable(raw);
   }
 
   Future<void> stop() => _methods.invokeMethod<void>('stop');

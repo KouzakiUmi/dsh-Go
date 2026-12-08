@@ -2,16 +2,37 @@ import 'dart:async';
 
 import 'package:dsh_app/runtime/runtime_bridge.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
+import 'package:dsh_app/state/engine_control.dart';
+import 'package:dsh_app/state/settings_state.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _Settings extends SettingsController {
+  @override
+  AppSettings build() => const AppSettings(apiKey: 'fake-key-not-for-launch', phoneStorage: true, visualReplies: false);
+}
 
 class _Bridge extends RuntimeBridge {
   final stream = StreamController<RuntimeEvent>.broadcast(sync: true);
   final initialStatus = Completer<RuntimeStatus>();
   final initialLogs = Completer<RuntimeLogSnapshot>();
   final statusResults = <Completer<RuntimeStatus>>[];
+  final starts = <Map<String, Object?>>[];
+
+  Object? startError;
+
+  @override
+  Future<void> start({
+    Map<String, String> env = const {},
+    bool phoneStorage = false,
+    EngineMode? mode,
+    bool visualReplies = true,
+  }) async {
+    starts.add({'env': env, 'phoneStorage': phoneStorage, 'mode': mode, 'visualReplies': visualReplies});
+    if (startError case final error?) throw error;
+  }
 
   @override
   Stream<RuntimeEvent> get events => stream.stream;
@@ -25,19 +46,8 @@ class _Bridge extends RuntimeBridge {
   @override
   Future<RuntimeLogSnapshot> logSnapshot({int lines = 300}) => initialLogs.future;
 
-  Object? startError;
   Object? reopenError;
   var reopens = 0;
-
-  @override
-  Future<void> start({
-    Map<String, String> env = const {},
-    bool phoneStorage = false,
-    EngineMode? mode,
-    bool visualReplies = true,
-  }) async {
-    if (startError case final error?) throw error;
-  }
 
   @override
   Future<void> reopenApp() async {
@@ -56,7 +66,9 @@ void main() {
   late ProviderContainer container;
   setUp(() {
     bridge = _Bridge();
-    container = ProviderContainer(overrides: [runtimeBridgeProvider.overrideWithValue(bridge)]);
+    container = ProviderContainer(
+      overrides: [runtimeBridgeProvider.overrideWithValue(bridge), settingsProvider.overrideWith(_Settings.new)],
+    );
     container.read(localRuntimeProvider);
   });
   tearDown(() async {
@@ -78,6 +90,20 @@ void main() {
     bridge.initialStatus.completeError(PlatformException(code: 'io'));
     await flush();
     expect(container.read(localRuntimeProvider).available, isTrue);
+  });
+
+  test('home and auto-start share native owner selection without putting the saved key in env', () async {
+    bridge.initialStatus.complete(const RuntimeStatus(phase: RuntimePhase.installed));
+    bridge.initialLogs.complete(const RuntimeLogSnapshot([], 0));
+    await flush();
+    await EngineControl.ensureStarted(container);
+    await container.read(localRuntimeProvider.notifier).start(); // RootGate auto-start uses this same call.
+    await container.read(localRuntimeProvider.notifier).startIn(EngineMode.safe);
+    await container.read(localRuntimeProvider.notifier).startIn(EngineMode.normal);
+    expect(bridge.starts, [
+      for (final mode in [null, null, EngineMode.safe, EngineMode.normal])
+        {'env': <String, String>{}, 'phoneStorage': true, 'mode': mode, 'visualReplies': false},
+    ]);
   });
 
   test('late logs cannot overwrite a newer running event', () async {

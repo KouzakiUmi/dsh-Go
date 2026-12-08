@@ -249,4 +249,37 @@ class DirectLaunchTest {
             assertTrue(plan.environment.keys.none { it.startsWith("PROOT_") })
         } finally { root.deleteRecursively() }
     }
+
+    @Test fun chrootPlanUsesGuestShellAndDirectExecWithoutProot() {
+        val root = kotlin.io.path.createTempDirectory("direct-chroot-plan").toFile()
+        try {
+            File(root, "opt/dsh-go/direct").mkdirs()
+            for (name in listOf("preload.mjs", "dns.mjs", "modules.mjs", "native-addons.json")) File(root, "opt/dsh-go/direct/$name").writeText("fixture")
+            for (path in listOf(DirectLaunch.loaderPath("x86_64"), "opt/node/bin/node")) {
+                File(root, path).apply { parentFile.mkdirs(); writeText("fixture"); assertTrue(setExecutable(true, true)) }
+            }
+            val elf = ByteArray(120)
+            elf[0] = 0x7f; elf[1] = 69; elf[2] = 76; elf[3] = 70; elf[4] = 2; elf[5] = 1
+            ByteBuffer.wrap(elf).order(ByteOrder.LITTLE_ENDIAN).putLong(32, 64).putShort(54, 56).putShort(56, 1).putInt(64, 1)
+            File(root, "opt/dsh/node_modules/@vscode/ripgrep-linux-x64/bin/rg").apply { parentFile.mkdirs(); writeBytes(elf) }
+            val path = root.canonicalPath
+            val argv = listOf("/native/libproot.so", "--rootfs=$path", "-b", "$path:$path",
+                "-b", "/storage/emulated/0:/sdcard", "/usr/bin/env", "-i", "HOME=/root",
+                "PATH=/usr/local/bin:/usr/bin:/bin", "/bin/sh", "-c", command)
+            val plan = DirectLaunch.prepare(root, "x86_64", argv, emptyMap(), hostShell = "/bin/sh", chroot = true)
+            assertTrue(plan.chroot)
+            assertTrue(plan.chrootStorage)
+            val guest = File(root, "opt/dsh-app/direct/bin/guest").readText()
+            assertTrue(guest.startsWith("#!/bin/sh\n"))
+            assertTrue(guest.contains("exec \"\$@\""))
+            assertFalse(guest.contains("libproot.so"))
+            assertTrue(File(root, "opt/dsh-app/direct/bin/node").readText().startsWith("#!/bin/sh\n"))
+            assertTrue(File(root, path.removePrefix("/")).isDirectory)
+            for (relative in listOf("dev", "proc", "sys", "system", "apex", "sdcard", "storage")) {
+                assertTrue(relative, File(root, relative).isDirectory)
+            }
+            val config = File(root, "opt/dsh-app/direct/config.json").readText()
+            assertTrue(config.contains("\"hostShell\":\"/bin/sh\""))
+        } finally { root.deleteRecursively() }
+    }
 }

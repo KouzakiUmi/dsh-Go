@@ -12,6 +12,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.util.concurrent.CountDownLatch
@@ -74,6 +75,10 @@ class DshProcess(
     var tawc: Boolean = false
         private set
 
+    @Volatile private var rootSession: PersonalRootSession? = null
+    val rootManaged: Boolean get() = rootSession != null
+    val rootCleanupConfirmed: Boolean get() = rootSession?.cleanupConfirmed == true
+
     val launchDiagnostics = LaunchDiagnostics()
     val executionMode: String? get() = launchDiagnostics.currentMode(process?.isAlive == true)
 
@@ -84,32 +89,48 @@ class DshProcess(
      * [binds] are extra proot `-b host:guest` mounts, inserted before the guest command.
      * [safe] boots the rescue profile instead of `web` (see [SafeMode.profileArg]).
      */
-    fun start(guestEnv: Map<String, String>, binds: List<String> = emptyList(), safe: Boolean = false, phone: Boolean = false, directEngine: Boolean = false, directFailed: Boolean = false, searchOverlay: Boolean = false, authOverlay: Boolean = false, speechOverlay: Boolean = false, tawcEngine: Boolean = false, tawcFailed: Boolean = false, onLaunchMethod: ((Boolean) -> Unit)? = null) {
+    fun start(guestEnv: Map<String, String>, binds: List<String> = emptyList(), safe: Boolean = false, phone: Boolean = false, directEngine: Boolean = false, directFailed: Boolean = false, searchOverlay: Boolean = false, authOverlay: Boolean = false, speechOverlay: Boolean = false, tawcEngine: Boolean = false, tawcFailed: Boolean = false, personalRoot: Boolean = false, onLaunchMethod: ((Boolean) -> Unit)? = null) {
         check(process == null) { "already started" }
-        // tawcroot wins over Direct when both are on; like Direct it needs PRoot's fake hard links gone.
-        val tawcWanted = tawcEngine && !safe
+        PersonalRootSession.requireIdle(File(context.filesDir, "runtime"))
+        check(!personalRoot || !safe) { "personal root requires the normal profile" }
+        // Personal Root owns the direct-chroot path; tawcroot remains the normal Direct option.
+        val tawcWanted = tawcEngine && !safe && !personalRoot
         val tawcMissing = if (tawcWanted) TawcrootLaunch.unavailable(context.applicationInfo.nativeLibraryDir, android.os.Build.VERSION.SDK_INT) else null
         val tawcReady = tawcWanted && !tawcFailed && tawcMissing == null
-        var selection = if (tawcReady) DirectLaunch.select(rootfs, requested = true, safe = false)
+        var selection = if (personalRoot) DirectLaunch.select(rootfs, requested = true, safe = false, failed = false)
+            else if (tawcReady) DirectLaunch.select(rootfs, requested = true, safe = false)
             else DirectLaunch.select(rootfs, directEngine, safe, directFailed)
         // Only PRoot's fake hard links stand in the way: tidy them once no runtime process is left.
         val tidy = selection.fallbackReason == DirectLaunch.INCOMPATIBLE
-        val cleanup = reapStrays(allowObservationGap = true)
-        if (tidy && cleanup.complete) selection = tidyLinks(binds)
-        tawc = tawcReady && selection.direct
+        val cleanup = if (personalRoot) {
+            val snapshot = processSnapshot()
+            check(snapshot.observed && RuntimeProcessOwnership.owned(snapshot.records,
+                setOf(rootfs.absolutePath, rootfs.canonicalPath), AndroidProcess.myPid(), cleanupKnown).isEmpty()) {
+                "an existing runtime must be stopped before a root session"
+            }
+            CleanupResult(true, false)
+        } else reapStrays(allowObservationGap = !selection.direct && !tidy)
+        if (tidy && cleanup.complete) selection = tidyLinks(binds, personalRoot)
+        check(!personalRoot || selection.direct) {
+            "personal root direct preparation failed: ${selection.fallbackReason ?: "directNotSelected"}"
+        }
+        tawc = tawcReady && selection.direct && !personalRoot
         direct = selection.direct && !tawcReady
         directFallbackReason = selection.fallbackReason ?: when {
+            personalRoot -> null
             tawcWanted && tawcFailed -> TawcrootLaunch.FAILED
             tawcMissing != null -> tawcMissing
             (directEngine || tawcEngine) && safe -> "safeRecovery"
             else -> null
         }
-        launchDiagnostics.selected(if (tawc) "tawcroot" else if (direct) "direct" else "proot", directFallbackReason)
+        launchDiagnostics.selected(if (personalRoot) "direct-chroot" else if (tawc) "tawcroot" else if (direct) "direct" else "proot", directFallbackReason)
         check(!cleanup.ownedRemaining) { "runtime cleanup incomplete; stop the engine and retry" }
         if (!cleanup.complete) listener.onLog("[dsh-app] starting with incomplete process observation; no captured runtime identities remain", "system")
-        val pidFile = File(rootfs, "tmp/dsh-web.pid")
-        pidFile.delete() // also removes a stale/dangling symlink; never reuse a previous run's PID
-        check(!java.nio.file.Files.exists(pidFile.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "cannot remove stale runtime pid file" }
+        if (!personalRoot) {
+            val pidFile = File(rootfs, "tmp/dsh-web.pid")
+            pidFile.delete() // never reuse a previous App-managed run's PID
+            check(!java.nio.file.Files.exists(pidFile.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "cannot remove stale runtime pid file" }
+        }
         port = pickPort()
         val tmp = File(context.cacheDir, "proot-tmp").apply { mkdirs() }
         if (cleanup.canPruneTemp) {
@@ -117,10 +138,90 @@ class DshProcess(
             if (reclaimed.removed > 0) listener.onLog("[dsh-app] reclaimed ${reclaimed.removed} stale proot temporary directories", "system")
             if (reclaimed.incomplete) listener.onLog("[dsh-app] proot temporary cleanup incomplete; retained entries for a later start", "system")
         }
+        val builder = prepareBuilder(guestEnv, binds, safe, phone, tmp, searchOverlay, authOverlay, speechOverlay,
+            chroot = personalRoot, tidyTawcroot = true)
+
+        readyReported = false
+        if (directFallbackReason == DirectLaunch.INCOMPATIBLE) listener.onLog("[dsh-app] direct fallback: proot hard-link backing files need compatible launch; user preference and data retained", "system")
+        if (directFallbackReason == DirectLaunch.FAILED) listener.onLog("[dsh-app] direct fallback: direct launch failed before with this runtime; turn Direct on again to retry", "system")
+        listener.onLog("[dsh-app] launch method: ${if (personalRoot) "direct-chroot" else if (tawc) "tawcroot" else if (direct) "direct-glibc" else "proot"}${if ((directEngine || tawcEngine) && safe) " (safe recovery)" else ""}", "system")
+        if (personalRoot) listener.onLog("[dsh-app] launching personal root session", "system")
+        else listener.onLog("[dsh-app] launching ${builder.command().joinToString(" ") { redact(it) }}", "system")
+        // stop() came in while this was being prepared: don't launch at all.
+        if (stopping) {
+            listener.onExit(this, 0, true)
+            return
+        }
+        onLaunchMethod?.invoke(direct)
+        val launcher = if (personalRoot) {
+            rootSession = PersonalRootSession.prepare(File(context.filesDir, "runtime"), rootfs, AndroidProcess.myUid(),
+                DirectLaunch.Plan(builder.command().toList(), builder.environment().toMap(), builder.directory()!!,
+                    chroot = true, chrootStorage = binds.any { it.endsWith(":${PhoneStorage.GUEST_PATH}") }),
+                context.filesDir)
+            rootSession!!.builder
+        } else builder
+        val p = try { launcher.start() } catch (error: Throwable) { rootSession?.notSpawned(); throw error }
+        process = p
+        launchDiagnostics.spawned()
+        val out = pump(p.inputStream.bufferedReader(), "stdout")
+        val err = pump(p.errorStream.bufferedReader(), "stderr")
+        waiter = thread(name = "dsh-wait", isDaemon = true) {
+            val code = try { p.waitFor() } catch (_: InterruptedException) { -1 }
+            startupSignal.countDown()
+            // The fatal message is usually the last output: let the pumps drain it before reporting.
+            try {
+                out.join(2000)
+                err.join(2000)
+            } catch (_: InterruptedException) {
+            }
+            // Report after a running stop() has finished: its killStrays() must not hit the next launch.
+            val stopThread = synchronized(this) {
+                process = null
+                stopper
+            }
+            stopThread?.join()
+            // An unexpected parent exit can leave tracees behind too. Keep the
+            // controller's ownership until this UID sweep has finished.
+            if (rootManaged) rootSession!!.exited(code)
+            else if (stopThread == null) killStrays()
+            listener.onExit(this, code, expectedExit)
+        }
+        // The port deadline starts only after a token. A stuck loader/Node can emit nothing.
+        thread(name = "dsh-start-deadline", isDaemon = true) {
+            if (startupSignal.await(TOKEN_TIMEOUT_MS, TimeUnit.MILLISECONDS)) return@thread
+            synchronized(this) {
+                // Token detection and stop share this lock; a late deadline cannot retire either.
+                if (process === p && p.isAlive && !readyReported && !stopping) {
+                    startupTokenTimedOut = true
+                    failStart("no startup token received within ${TOKEN_TIMEOUT_MS / 1000}s")
+                }
+            }
+        }
+        if (stopping) stop()
+    }
+
+    /**
+     * Composes one launch from the manifest, the requested overlays and [guestEnv]:
+     * the guest environment, the host environment, and for [direct] the explicit
+     * glibc plan. Reads [port] and [direct] and records [phoneMounted]; never spawns.
+     */
+    private fun prepareBuilder(
+        guestEnv: Map<String, String>,
+        binds: List<String>,
+        safe: Boolean,
+        phone: Boolean,
+        tmp: File,
+        searchOverlay: Boolean,
+        authOverlay: Boolean,
+        speechOverlay: Boolean,
+        chroot: Boolean = false,
+        tidyTawcroot: Boolean = false,
+    ): ProcessBuilder {
         val vars = mapOf(
             "{NATIVE_LIB_DIR}" to context.applicationInfo.nativeLibraryDir,
             "{ROOTFS}" to rootfs.canonicalPath,
             "{TMP}" to tmp.absolutePath,
+            "{FILES_DIR}" to context.filesDir.absolutePath,
             "{PORT}" to port.toString(),
         )
         fun expand(s: String) = vars.entries.fold(s) { acc, (k, v) -> acc.replace(k, v) }
@@ -190,11 +291,11 @@ class DshProcess(
         }
         // tawcroot's stored hard links are only readable under tawcroot: make them files first.
         if (!tawc && TawcrootLinks.pending(rootfs)) {
-            check(cleanup.complete) { "runtime cleanup incomplete; stop the engine and retry" }
+            check(tidyTawcroot) { "runtime cleanup incomplete; stop the engine and retry" }
             untangleTawcroot()
         }
         if (direct) {
-            val plan = DirectLaunch.prepare(rootfs, manifest.abi, argv, env.toMap())
+            val plan = DirectLaunch.prepare(rootfs, manifest.abi, argv, env.toMap(), chroot = chroot)
             builder.command(plan.argv).directory(plan.cwd)
             env.clear()
             env.putAll(plan.environment)
@@ -205,56 +306,36 @@ class DshProcess(
             env.clear()
             env.putAll(tawcPlan.environment)
         }
+        return builder
+    }
 
-        readyReported = false
-        if (directFallbackReason == DirectLaunch.INCOMPATIBLE) listener.onLog("[dsh-app] direct fallback: proot hard-link backing files need compatible launch; user preference and data retained", "system")
-        if (directFallbackReason == DirectLaunch.FAILED) listener.onLog("[dsh-app] direct fallback: direct launch failed before with this runtime; turn Direct on again to retry", "system")
-        if (directFallbackReason == TawcrootLaunch.FAILED) listener.onLog("[dsh-app] tawcroot fallback: tawcroot failed to start before with this runtime; turn tawcroot on again to retry", "system")
-        listener.onLog("[dsh-app] launch method: ${if (tawc) "tawcroot" else if (direct) "direct-glibc" else "proot"}${if ((directEngine || tawcEngine) && safe) " (safe recovery)" else ""}", "system")
-        listener.onLog("[dsh-app] launching ${builder.command().joinToString(" ") { redact(it) }}", "system")
-        // stop() came in while this was being prepared: don't launch at all.
-        if (stopping) {
-            listener.onExit(this, 0, true)
-            return
-        }
-        onLaunchMethod?.invoke(direct)
-        val p = builder.start()
-        process = p
-        launchDiagnostics.spawned()
-        val out = pump(p.inputStream.bufferedReader(), "stdout")
-        val err = pump(p.errorStream.bufferedReader(), "stderr")
-        waiter = thread(name = "dsh-wait", isDaemon = true) {
-            val code = try { p.waitFor() } catch (_: InterruptedException) { -1 }
-            startupSignal.countDown()
-            // The fatal message is usually the last output: let the pumps drain it before reporting.
-            try {
-                out.join(2000)
-                err.join(2000)
-            } catch (_: InterruptedException) {
-            }
-            // Report after a running stop() has finished: its killStrays() must not hit the next launch.
-            val stopThread = synchronized(this) {
-                process = null
-                stopper
-            }
-            stopThread?.join()
-            // An unexpected parent exit can leave tracees behind too. Keep the
-            // controller's ownership until this UID sweep has finished.
-            if (stopThread == null) killStrays()
-            listener.onExit(this, code, expectedExit)
-        }
-        // The port deadline starts only after a token. A stuck loader/Node can emit nothing.
-        thread(name = "dsh-start-deadline", isDaemon = true) {
-            if (startupSignal.await(TOKEN_TIMEOUT_MS, TimeUnit.MILLISECONDS)) return@thread
-            synchronized(this) {
-                // Token detection and stop share this lock; a late deadline cannot retire either.
-                if (process === p && p.isAlive && !readyReported && !stopping) {
-                    startupTokenTimedOut = true
-                    failStart("no startup token received within ${TOKEN_TIMEOUT_MS / 1000}s")
-                }
-            }
-        }
-        if (stopping) stop()
+    /**
+     * Exports the direct launch plan for a caller that has already confirmed this
+     * runtime is idle, using the same composition as [start]. It only composes: it
+     * never spawns, reaps strays, writes the pid file, tidies PRoot links, prunes
+     * temporary directories or picks a port. A non-direct selection is an error,
+     * never a silent fallback to PRoot.
+     */
+    internal fun prepareDirectPlanForRoot(
+        guestEnv: Map<String, String>,
+        port: Int,
+        binds: List<String> = emptyList(),
+        phone: Boolean = false,
+        searchOverlay: Boolean = false,
+        authOverlay: Boolean = false,
+        speechOverlay: Boolean = false,
+    ): DirectLaunch.Plan {
+        check(process == null) { "already started" }
+        require(port in 1..65535) { "invalid port" }
+        val selection = DirectLaunch.select(rootfs, requested = true, safe = false, failed = false)
+        check(selection.direct) { "direct plan unavailable for this runtime" }
+        this.port = port
+        direct = true
+        val tmp = File(context.cacheDir, "proot-tmp").apply { mkdirs() }
+        val builder = prepareBuilder(guestEnv, binds, safe = false, phone = phone, tmp = tmp,
+            searchOverlay = searchOverlay, authOverlay = authOverlay, speechOverlay = speechOverlay, chroot = true)
+        return DirectLaunch.Plan(builder.command().toList(), builder.environment().toMap(), builder.directory()!!,
+            chroot = true, chrootStorage = binds.any { it.endsWith(":${PhoneStorage.GUEST_PATH}") })
     }
 
     /**
@@ -262,23 +343,38 @@ class DshProcess(
      * them real files ([L2sMigration]). Short of room or on an error this start stays
      * on PRoot with every name intact, and the next start carries on from there.
      */
-    private fun tidyLinks(binds: List<String>): DirectLaunch.Selection {
+    private fun tidyLinks(binds: List<String>, personalRoot: Boolean = false): DirectLaunch.Selection {
         val started = System.nanoTime()
         // Every bind a PRoot launch may have used: this one's, plus the rootfs alias of earlier ones.
         val guestBinds = L2sMigration.bindTargets(
             DirectLaunch.prootArguments(rootfs, manifest.launchArgv, direct = false),
             binds + DirectLaunch.samePathBind(rootfs),
         )
+        // Earlier root sessions can leave files the App domain cannot touch (label sweep runs
+        // at session end, but older sessions and manual root work predate it). One root repair
+        // retry is only meaningful for the personal root path, which owns su.
+        var repairAttempted = false
         val result = try {
-            L2sMigration(rootfs, ::syncFilesystems, guestBinds = guestBinds).run(onSlow = { listener.onTidying(true) })
+            val migrate = { L2sMigration(rootfs, ::syncFilesystems, guestBinds = guestBinds).run(onSlow = { listener.onTidying(true) }) }
+            try {
+                migrate()
+            } catch (first: AccessDeniedException) {
+                if (!personalRoot || repairAttempted) throw first
+                repairAttempted = true
+                listener.onLog("[dsh-app] personal root: label repair after denied access (${first.file}) then retry", "system")
+                if (!SELinuxLabelRepair.run(context.filesDir)) throw first
+                migrate()
+            }
         } catch (e: Exception) {
-            listener.onLog("[dsh-app] direct fallback: tidying PRoot links stopped (${e.javaClass.simpleName}: ${e.message}); compatible launch this time, the next start continues", "system")
+            val outcome = if (personalRoot) "Root launch stopped; the next start continues preparation" else "compatible launch this time, the next start continues"
+            listener.onLog("[dsh-app] ${if (personalRoot) "personal root" else "direct fallback"}: tidying PRoot links stopped (${e.javaClass.simpleName}: ${e.message}); $outcome", "system")
             return DirectLaunch.Selection(false, DirectLaunch.MIGRATION_FAILED)
         } finally {
             listener.onTidying(false)
         }
         if (result is L2sMigration.Result.NotEnoughSpace) {
-            listener.onLog("[dsh-app] direct fallback: tidying PRoot links needs ${result.need shr 20} MB plus ${L2sMigration.MARGIN shr 20} MB spare, ${result.free shr 20} MB free; compatible launch this time", "system")
+            val outcome = if (personalRoot) "Root launch stopped" else "compatible launch this time"
+            listener.onLog("[dsh-app] ${if (personalRoot) "personal root" else "direct fallback"}: tidying PRoot links needs ${result.need shr 20} MB plus ${L2sMigration.MARGIN shr 20} MB spare, ${result.free shr 20} MB free; $outcome", "system")
             return DirectLaunch.Selection(false, DirectLaunch.NOT_ENOUGH_SPACE)
         }
         listener.onLog("[dsh-app] direct: moved ${(result as L2sMigration.Result.Done).links} PRoot links to real files in ${(System.nanoTime() - started) / 1_000_000} ms", "system")
@@ -339,6 +435,11 @@ class DshProcess(
         if (stopper != null) return
         val p = process ?: return
         stopper = thread(name = "dsh-stop", isDaemon = true) {
+            if (rootManaged) {
+                try { rootSession!!.requestStop(p) } catch (_: Exception) { /* EOF also requests native cleanup. */ }
+                if (!waitExit(p, 8000)) listener.onLog("[dsh-app] root cleanup unconfirmed; runtime changes remain blocked", "system")
+                return@thread
+            }
             try {
                 val node = if (p.isAlive) guestRecord() else null
                 val proot = if (direct || tawc) null else node?.let { child -> processSnapshot().records.firstOrNull { it.pid == child.parent && it.proot } }
@@ -396,8 +497,10 @@ class DshProcess(
         try {
             reader.useLines { lines ->
                 lines.forEach { line ->
-                    listener.onLog(line, stream, redactor.line(line))
                     if (!readyReported) detectToken(line)
+                    // Raw login output stays on the private pipe, never the ordinary disk log.
+                    val publicLine = if (rootManaged) TOKEN_PARAM.replace(line) { "token=***" } else line
+                    listener.onLog(publicLine, stream, redactor.line(publicLine))
                 }
             }
         } catch (_: Exception) {
@@ -468,6 +571,7 @@ class DshProcess(
      * continue after reaping every captured identity, while
      * killStrays itself still reports the observation as incomplete. */
     @Synchronized internal fun reapStrays(allowObservationGap: Boolean = false): CleanupResult = synchronized(cleanupState) {
+        PersonalRootSession.requireIdle(File(context.filesDir, "runtime"))
         reapStraysLocked(allowObservationGap)
     }
 

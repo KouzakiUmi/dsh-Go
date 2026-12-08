@@ -8,8 +8,8 @@ import '../common/brief_notice.dart';
 import '../phone/trace/phone_trace_page.dart';
 import 'settings_widgets.dart';
 
-/// Direct launch (off by default) and tawcroot launch (on by default), at most one on; a
-/// change applies only after a deliberate engine stop/start.
+/// Root owns normal starts by default; ordinary Direct/PRoot and tawcroot remain available
+/// underneath. Changes apply only after a deliberate engine stop/start.
 class DirectEngineSettings extends ConsumerStatefulWidget {
   const DirectEngineSettings({super.key});
 
@@ -26,8 +26,9 @@ class _DirectEngineSettingsState extends ConsumerState<DirectEngineSettings> {
     final status = runtime.status;
     final l10n = context.l10n;
     final stopped = !status.phase.isBusy && status.phase != RuntimePhase.running;
+    final canChange = runtime.loaded && stopped && !_saving;
     final enabled =
-        runtime.loaded && stopped && !_saving && (status.directEngineAvailable || status.directEngineEnabled);
+        canChange && !status.personalRootEnabled && (status.directEngineAvailable || status.directEngineEnabled);
     // Safe mode launches compatibly by design: not a sign the runtime needs it.
     // After Direct failed to launch, native reports the switch off until the
     // user turns it on again (a new try).
@@ -54,7 +55,9 @@ class _DirectEngineSettingsState extends ConsumerState<DirectEngineSettings> {
         : status.inSafeMode
         ? l10n.phoneDirectSafeHint
         : l10n.phoneTawcHint;
-    final hint = !status.directEngineAvailable
+    final hint = status.personalRootEnabled
+        ? l10n.phonePersonalRootConfirm
+        : !status.directEngineAvailable
         ? l10n.phoneDirectNeedsRuntime
         : directFailed && !status.directEngineEnabled
         ? l10n.phoneDirectFailedHint
@@ -75,13 +78,28 @@ class _DirectEngineSettingsState extends ConsumerState<DirectEngineSettings> {
         ),
         // Only after a direct launch failed: a fallback already runs compatibly
         // and the switch's hint says so.
-        if (status.directEngineEnabled && status.launchSelectedMode == 'direct' && status.launchFailureReason != null)
+        if (!status.personalRootEnabled &&
+            status.directEngineEnabled &&
+            status.launchSelectedMode == 'direct' &&
+            status.launchFailureReason != null)
           SettingsTile(
             title: l10n.phoneReturnCompatible,
             subtitle: stopped ? null : l10n.phoneDirectStopFirst,
             onTap: enabled ? () => _change(false) : null,
           ),
         SettingsSwitchTile(
+          key: const ValueKey('personal-root-enabled'),
+          title: l10n.phonePersonalRootStart,
+          subtitle: status.inSafeMode
+              ? l10n.phoneDirectSafeHint
+              : !stopped
+              ? l10n.phoneDirectStopFirst
+              : l10n.phonePersonalRootHint,
+          value: status.personalRootEnabled,
+          onChanged: canChange ? _changeRoot : null,
+        ),
+        SettingsSwitchTile(
+          key: const ValueKey('ordinary-direct-enabled'),
           title: l10n.phoneDirectEngine,
           subtitle: hint,
           value: status.directEngineEnabled,
@@ -101,6 +119,17 @@ class _DirectEngineSettingsState extends ConsumerState<DirectEngineSettings> {
     setState(() => _saving = true);
     try {
       await ref.read(runtimeBridgeProvider).setTawcEngine(value);
+    } catch (_) {
+      if (mounted) showBriefNotice(context, context.l10n.phoneDirectChangeFailed);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _changeRoot(bool value) async {
+    setState(() => _saving = true);
+    try {
+      await ref.read(runtimeBridgeProvider).setPersonalRoot(value);
     } catch (_) {
       if (mounted) showBriefNotice(context, context.l10n.phoneDirectChangeFailed);
     } finally {

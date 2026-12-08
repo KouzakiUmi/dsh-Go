@@ -22,7 +22,13 @@ object DirectLaunch {
     const val NOT_ENOUGH_SPACE = "notEnoughSpace"
     const val MIGRATION_FAILED = "migrationFailed"
 
-    data class Plan(val argv: List<String>, val environment: Map<String, String>, val cwd: File)
+    data class Plan(
+        val argv: List<String>,
+        val environment: Map<String, String>,
+        val cwd: File,
+        val chroot: Boolean = false,
+        val chrootStorage: Boolean = false,
+    )
     data class Selection(val direct: Boolean, val fallbackReason: String? = null)
     data class Mount(val host: String, val guest: String)
 
@@ -217,12 +223,29 @@ object DirectLaunch {
         return "'" + value.replace("'", "'\\''") + "'"
     }
 
+    /** App-owned mountpoints for the fixed native chroot setup. No root-side mkdir or symlink
+     * traversal is needed; the native launcher revalidates these paths before mounting. */
+    private fun prepareChrootDirectories(root: File, rootPath: String, storage: Boolean) {
+        fun prepare(relative: String) {
+            var current = root
+            for (segment in relative.trim('/').split('/').filter { it.isNotEmpty() }) {
+                require(segment != "." && segment != "..") { "direct engine: invalid chroot mountpoint" }
+                current = File(current, segment)
+                require(!Files.isSymbolicLink(current.toPath())) { "direct engine: chroot mountpoint is a symlink" }
+                check(current.isDirectory || current.mkdir()) { "direct engine: cannot create chroot mountpoint" }
+            }
+        }
+        for (relative in listOf("dev", "proc", "sys", "system", "apex",
+            "var/lib/dsh-app/empty", "var/lib/dsh-app/shm", rootPath)) prepare(relative)
+        if (storage) for (relative in listOf("sdcard", "storage")) prepare(relative)
+    }
+
     /**
      * Consume the one fully expanded proot argv/env: overlays, performance defaults,
      * and explicit caller settings have already been composed by DshProcess.
      * hostShell is /system/bin/sh on Android and /bin/sh only in the host harness.
      */
-    fun prepare(rootfs: File, abi: String, argv: List<String>, hostEnv: Map<String, String>, hostShell: String = "/system/bin/sh"): Plan {
+    fun prepare(rootfs: File, abi: String, argv: List<String>, hostEnv: Map<String, String>, hostShell: String = "/system/bin/sh", chroot: Boolean = false): Plan {
         check(unavailable(rootfs, abi) == null) { "direct engine: ${unavailable(rootfs, abi)}" }
         check(compatibilityReason(rootfs) == null) { "direct engine: proot hard-link backing files require compatible launch" }
         val root = rootfs.canonicalFile
@@ -257,30 +280,38 @@ object DirectLaunch {
         val sameBind = samePathBind(root)
         if (!proot.contains(sameBind)) proot.addAll(listOf("-b", sameBind))
         val mounts = mounts(proot, rootPath)
+        val chrootStorage = chroot && mounts.any { it.guest == PhoneStorage.GUEST_PATH }
+        if (chroot) prepareChrootDirectories(root, rootPath, chrootStorage)
+        val scriptShell = if (chroot) "/bin/sh" else hostShell
         val prefix = buildString {
-            append("#!$hostShell\nset -e\n")
+            append("#!$scriptShell\nset -e\n")
             append("unset DSH_GO_DIRECT_MAIN DSH_GO_DIRECT_ROOTFS LD_PRELOAD\n")
             append("export DSH_GO_RUNTIME_ROOT=${quote(rootPath)}\n")
             append("guest_path=${quote(guestPath)}\n")
             append("if [ \"\${DSH_GO_GUEST_PATH+x}\" = x ]; then guest_path=\"\$DSH_GO_GUEST_PATH\"; fi\n")
-            for (key in listOf("LD_LIBRARY_PATH", "PROOT_LOADER", "PROOT_TMP_DIR", "PROOT_L2S_DIR")) {
-                hostEnv[key]?.let { append("export $key=${quote(it)}\n") }
+            if (chroot) {
+                append("unset LD_LIBRARY_PATH PROOT_LOADER PROOT_TMP_DIR PROOT_L2S_DIR DSH_GO_GUEST_PATH\n")
+                append("export PATH=\"\$guest_path\" SHELL=/bin/bash TMPDIR=/tmp\nexec \"\$@\"\n")
+            } else {
+                for (key in listOf("LD_LIBRARY_PATH", "PROOT_LOADER", "PROOT_TMP_DIR", "PROOT_L2S_DIR")) {
+                    hostEnv[key]?.let { append("export $key=${quote(it)}\n") }
+                }
+                append("exec ")
+                append(proot.joinToString(" ", transform = ::quote))
+                append(" --cwd=\"\$(pwd -P)\" /usr/bin/env -u LD_LIBRARY_PATH -u LD_PRELOAD -u PROOT_LOADER -u PROOT_TMP_DIR -u PROOT_L2S_DIR -u DSH_GO_GUEST_PATH ")
+                append("\"PATH=\$guest_path\"")
+                append(" 'SHELL=/bin/bash' 'TMPDIR=/tmp' \"\$@\"\n")
             }
-            append("exec ")
-            append(proot.joinToString(" ", transform = ::quote))
-            append(" --cwd=\"\$(pwd -P)\" /usr/bin/env -u LD_LIBRARY_PATH -u LD_PRELOAD -u PROOT_LOADER -u PROOT_TMP_DIR -u PROOT_L2S_DIR -u DSH_GO_GUEST_PATH ")
-            append("\"PATH=\$guest_path\"")
-            append(" 'SHELL=/bin/bash' 'TMPDIR=/tmp' \"\$@\"\n")
         }
         write(File(bin, "guest"), prefix, executable = true)
-        for (shell in listOf("sh", "bash")) write(File(bin, shell), "#!$hostShell\nexec ${quote("$bin/guest")} ${quote("/bin/$shell")} \"\$@\"\n", true)
-        val nodeScript = "#!$hostShell\nunset DSH_GO_DIRECT_MAIN\n" +
+        for (shell in listOf("sh", "bash")) write(File(bin, shell), "#!$scriptShell\nexec ${quote("$bin/guest")} ${quote("/bin/$shell")} \"\$@\"\n", true)
+        val nodeScript = "#!$scriptShell\nunset DSH_GO_DIRECT_MAIN\n" +
             "if [ -z \"\${HOME:-}\" ]; then export HOME=${quote("$rootPath/root")}; fi\n" +
             "if [ -z \"\${TMPDIR:-}\" ]; then export TMPDIR=${quote("$rootPath/tmp")}; fi\n" +
             "export DSH_GO_RUNTIME_ROOT=${quote(rootPath)} DSH_GO_DIRECT_ROOTFS=${quote(rootPath)}\nexec ${quote(loader)} --library-path ${quote(libraries)} ${quote(node)} ${quote("--import=$preload")} \"\$@\"\n"
         write(File(bin, "node"), nodeScript, true)
         for (name in listOf("pnpm", "pnpx")) write(File(bin, name),
-            "#!$hostShell\nexport pnpm_config_package_import_method=copy npm_config_package_import_method=copy\nexec ${quote("$bin/node")} ${quote("$rootPath/usr/local/lib/node_modules/pnpm/bin/$name.mjs")} \"\$@\"\n", true)
+            "#!$scriptShell\nexport pnpm_config_package_import_method=copy npm_config_package_import_method=copy\nexec ${quote("$bin/node")} ${quote("$rootPath/usr/local/lib/node_modules/pnpm/bin/$name.mjs")} \"\$@\"\n", true)
 
         val rgArch = if (abi == "x86_64") "x64" else "arm64"
         val rg = File(root, "opt/dsh/node_modules/@vscode/ripgrep-linux-$rgArch/bin/rg")
@@ -289,7 +320,7 @@ object DirectLaunch {
         // static PIE. The host test audits PT_INTERP, rather than guessing by name.
         val dynamic = elfHasInterpreter(rg)
         val values = linkedMapOf("rootfs" to rootPath, "bin" to bin, "loader" to loader, "libraryPath" to libraries,
-            "node" to node, "hostShell" to hostShell)
+            "node" to node, "hostShell" to scriptShell)
         val config = "{\"schema\":2," + values.entries.joinToString(",") { json(it.key) + ":" + json(it.value) } +
             ",\"mounts\":[" + mounts.joinToString(",") { "{\"host\":" + json(it.host) + ",\"guest\":" + json(it.guest) + "}" } + "]" +
             ",\"ripgrep\":{\"path\":" + json(rg.path) + ",\"dynamic\":$dynamic}}\n"
@@ -316,9 +347,10 @@ object DirectLaunch {
         directEnv["TZDIR"] = "$rootPath/usr/share/zoneinfo"
         directEnv["DSH_GO_RUNTIME_ROOT"] = rootPath
         directEnv["DSH_GO_DIRECT_ROOTFS"] = rootPath
+        if (chroot) directEnv["DSH_GO_CHROOT"] = "1"
         directEnv["DSH_GO_DIRECT_MAIN"] = "1"
         val launch = listOf(loader, "--library-path", libraries, node, "--import=$preload", "$rootPath/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js") + web
-        return Plan(launch, directEnv, File(root, "root"))
+        return Plan(launch, directEnv, File(root, "root"), chroot = chroot, chrootStorage = chrootStorage)
     }
 
     /** Minimal ELF64 PT_INTERP check; malformed/other-class inputs fail closed. */

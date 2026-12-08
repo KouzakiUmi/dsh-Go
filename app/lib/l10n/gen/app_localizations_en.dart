@@ -15691,6 +15691,21 @@ class L10nEn extends L10n {
   String get phoneDeveloperOptions => 'Developer options';
 
   @override
+  String get phonePersonalRootStart => 'Use Root by default';
+
+  @override
+  String get phonePersonalRootHint =>
+      'Home and App auto-start use Root. Failures are reported, never retried as an ordinary launch. Requires the fixed native supervisor; stops when the App process ends. Turn off to use the ordinary setting below; both switches off selects ordinary PRoot.';
+
+  @override
+  String get phonePersonalRootConfirm =>
+      'Root takes precedence; the Direct option below is inactive. Turning Root off restores the ordinary launch setting. Turn Direct off as well to select PRoot.';
+
+  @override
+  String get phonePersonalRootFailed =>
+      'Could not start the root session. Check engine status; do not clear data or force-delete the active marker.';
+
+  @override
   String get phoneDirectEngine => 'Direct local engine launch';
 
   @override
@@ -15710,7 +15725,7 @@ class L10nEn extends L10n {
 
   @override
   String get phoneDirectSafeHint =>
-      'Safe mode uses compatible launch. This choice applies when you return to normal mode.';
+      'Safe mode uses PRoot compatibility for rescue, not as an automatic fallback after Root fails. Returning to normal mode restores your Root or ordinary launch setting.';
 
   @override
   String get phoneDirectNeedsRuntime => 'This option needs a runtime with direct launch support.';
@@ -17059,12 +17074,6 @@ class L10nEn extends L10n {
 
   @override
   String get pluginConfigNoMatch => 'No matching settings';
-
-  @override
-  String get pluginConfigOpenWeb => 'Set up on the web';
-
-  @override
-  String get pluginConfigOpenWebHint => 'The plugin\'s own page';
 
   @override
   String get pluginConfigResetAll => 'Reset all to defaults';
@@ -30828,6 +30837,69 @@ class L10nEn extends L10n {
 
   @override
   String get viewPlaybackSpeed => 'Playback speed';
+
+  @override
+  String get magpieConnectTitle => 'Connect Magpie Go';
+
+  @override
+  String get magpieConnectBody =>
+      'Read the models from the local Magpie and create or update the Magpie provider in DSH Go. Other providers stay unchanged.';
+
+  @override
+  String get magpieConnecting => 'Reading models and connecting Magpie…';
+
+  @override
+  String get magpieConnectUnavailable => 'No models were returned by the local Magpie. Start Magpie Go first.';
+
+  @override
+  String magpieConnectSuccess(int count) {
+    return 'Magpie connected with $count models.';
+  }
+
+  @override
+  String magpieConnectFailed(String error) {
+    return 'Couldn’t connect Magpie: $error';
+  }
+
+  @override
+  String get magpieConnectApi => 'Import by API';
+
+  @override
+  String get magpieConnectProvider => 'Import by provider';
+
+  @override
+  String get magpieConnectClean => 'Remove Magpie providers first';
+
+  @override
+  String get magpieConnectCleanHint =>
+      'Deletes every Magpie-managed route before importing, to clear what an earlier import left behind';
+
+  @override
+  String get magpieConnectConflict => 'The Magpie route changed during import. Please review it and try again.';
+
+  @override
+  String get magpieProgressDiscover => 'Reading the model list…';
+
+  @override
+  String get magpieProgressReadMeta => 'Reading model details…';
+
+  @override
+  String magpieProgressWriteRoute(String route, int count) {
+    return 'Writing $route ($count models)';
+  }
+
+  @override
+  String magpieProgressRemoveRoute(String route) {
+    return 'Removing $route';
+  }
+
+  @override
+  String get magpieProgressSaveKey => 'Saving the credential…';
+
+  @override
+  String magpieProgressSteps(int done, int total) {
+    return 'Step $done / $total';
+  }
 
   @override
   String get voiceSettingsTitle => 'Voice';

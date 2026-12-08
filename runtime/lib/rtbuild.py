@@ -33,6 +33,7 @@ DSH_GO_BRIDGE = "/opt/dsh-go/dsh-go-bridge"
 BOOT_CACHE = "/opt/dsh-go/boot-cache.mjs"
 BOOT_CACHE_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "boot", "boot-cache.mjs")
 DIRECT_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "direct")
+GUEST_APT_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "guest-apt")
 PNPM_BINS = {"pnpm": "pnpm.mjs", "pnpx": "pnpx.mjs", "pn": "pnpm.mjs", "pnx": "pnpx.mjs"}
 # Only these app-owned paths may change during an engine upgrade. Python (including
 # pip packages), dpkg, /usr and the rest of /usr/local remain the user's system.
@@ -1029,6 +1030,14 @@ def overlay_entries(runtime_info, with_python=False, with_pnpm=False, with_bridg
       "// proot fakes root; apt's privilege drop to _apt only causes setgroups/permission noise.\n"
       "APT::Sandbox::User \"root\";\n"
       "Acquire::Retries \"3\";\n")
+    # chroot 会话以 App UID 运行（CapEff=0），dpkg 默认拒绝非 root：这两项让
+    # `apt-get install` 与直接 `dpkg -i` 在降权身份下可用（内容见 runtime/guest-apt/）。
+    # 与上面的 99dsh-app-proot 共存，apt 读取整个 apt.conf.d 目录。
+    for rel, mode in (("99-dsh-app-not-root", 0o644), ("dpkg", 0o755)):
+        with open(os.path.join(GUEST_APT_SRC, rel), "rb") as apt_src:
+            target = "etc/apt/apt.conf.d/" + rel if rel.endswith("not-root") else "usr/local/bin/" + rel
+            E[target] = Entry("file", mode, data=apt_src.read(), origin="overlay")
+
     f("opt/node/etc/npmrc",
       "# Global npm config for the dsh-app runtime (npm reads <node prefix>/etc/npmrc).\n"
       "# pnpm 11 never reads this file: its registry comes from pnpm_config_registry, which the\n"
