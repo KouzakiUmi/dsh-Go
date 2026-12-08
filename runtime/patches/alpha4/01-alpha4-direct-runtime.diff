@@ -1,0 +1,338 @@
+--- a/node_modules/@deepseek-ai/dsh-fs-local/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-fs-local/lib/index.js
+@@ -126,6 +126,7 @@
+ 		return await fileOperation(request, {
+ 			fs,
+ 			path,
++			direct: globalThis[Symbol.for("dsh.go.direct")],
+ 			platform: process.platform,
+ 			cwd: process.cwd(),
+ 			hooks: {
+--- a/node_modules/@deepseek-ai/dsh-util-file-operations/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-util-file-operations/lib/index.js
+@@ -328,36 +328,46 @@
+ 		}
+ 	};
+ 	const displayPath = (cwd, path) => {
++		if (env.direct) {
++			cwd = env.direct.toGuest(cwd);
++			path = env.direct.toGuest(path);
++		}
+ 		const driveRelative = env.platform === "win32" && /^[A-Za-z]:(?![\\/])/u.test(cwd);
+-		const absoluteCwd = P.isAbsolute(cwd) || driveRelative ? cwd : `${env.cwd}${P.sep}${cwd}`;
++		const absoluteCwd = P.isAbsolute(cwd) || driveRelative ? cwd : `${env.direct?.toGuest(env.cwd) ?? env.cwd}${P.sep}${cwd}`;
+ 		const raw = P.isAbsolute(path) ? path : `${absoluteCwd}${P.sep}${path}`;
+ 		const physical = /(?:^|[\\/])\.\.(?:[\\/]|$)/u.test(raw) ? raw : P.resolve(absoluteCwd, path);
+ 		/* v8 ignore next -- Native Windows tests cover DOS drive-relative resolution; POSIX preserves physical traversal. */
+ 		return env.platform === "win32" ? P.resolve(absoluteCwd, path) : physical;
+ 	};
++	// Only the local provider supplies direct. A serialized remote operation keeps its own machine's paths.
++	const checkDirect = (host) => {
++		if (env.direct && (env.direct.requiresProot(host) || !env.direct.containsExecutionPath(host))) throw Object.assign(fail("FS_IO_ERROR", "this file needs compatible launch; stop the engine and turn off Direct engine"), { directDenied: true });
++		return host;
++	};
+ 	const resolveTarget = async (cwd, path) => {
+ 		if (path.trim().length === 0) throw fail("FS_NOT_FOUND", "file_path must be a non-empty string");
+ 		const display = displayPath(cwd, path);
++		const host = checkDirect(env.direct?.toHost(display) ?? display);
+ 		try {
+ 			return {
+ 				display,
+-				real: await fs.realpath(display)
++				real: checkDirect(await fs.realpath(host))
+ 			};
+ 		} catch (error) {
+ 			/* v8 ignore next -- Windows reports this case as ENOENT and repairs it in the ancestor walk below. */
+ 			if (codeOf(error) === "ENOTDIR") throw fail("FS_NOT_FOUND", `cannot resolve "${display}": a parent path segment is not a directory`);
+ 			if (codeOf(error) !== "ENOENT") throw classify("resolve", display, error);
+ 		}
+-		const missing = [P.basename(display)];
+-		for (let ancestor = P.dirname(display);; ancestor = P.dirname(ancestor)) try {
+-			const real = await fs.realpath(ancestor);
++		const missing = [P.basename(host)];
++		for (let ancestor = P.dirname(host);; ancestor = P.dirname(ancestor)) try {
++			const real = checkDirect(await fs.realpath(checkDirect(ancestor)));
+ 			/* v8 ignore next -- POSIX rejects this traversal; Windows normalizes parent segments before filesystem lookup. */
+ 			if (missing.includes("..")) throw fail("FS_NOT_FOUND", `cannot resolve "${display}": parent traversal crosses a missing directory`);
+ 			/* v8 ignore next 3 -- native Windows coverage exercises this repair. */
+ 			if (env.platform === "win32" && !(await fs.stat(real)).isDirectory()) throw fail("FS_NOT_FOUND", `cannot resolve "${display}": a parent path segment is not a directory`);
+ 			return {
+ 				display,
+-				real: P.join(real, ...missing)
++				real: checkDirect(P.join(real, ...missing))
+ 			};
+ 		} catch (error) {
+ 			/* v8 ignore next -- native Windows coverage exercises the failures raised above. */
+@@ -367,7 +377,7 @@
+ 			/* v8 ignore next -- the filesystem root always realpaths, so the walk ends before reaching it. */
+ 			if (P.dirname(ancestor) === ancestor) return {
+ 				display,
+-				real: display
++				real: host
+ 			};
+ 			missing.unshift(P.basename(ancestor));
+ 		}
+@@ -401,7 +411,14 @@
+ 			let units = 0;
+ 			for (const name of names.sort((left, right) => left.localeCompare(right))) {
+ 				checkAborted("list");
+-				const { real } = await resolveTarget(path, name);
++				let real;
++				try {
++					({ real } = await resolveTarget(path, name));
++				} catch (error) {
++					// One inaccessible direct entry (notably /root/.l2s) must not hide its siblings.
++					if (env.direct && error.directDenied) continue;
++					throw error;
++				}
+ 				const child = await probe(real);
+ 				const entry = {
+ 					name,
+@@ -418,7 +435,16 @@
+ 		}
+ 		case "lstat": {
+ 			if (request.path.trim().length === 0) throw fail("FS_NOT_FOUND", "file_path must be a non-empty string");
+-			const info = await probe(displayPath(request.cwd ?? env.cwd, request.path), false);
++			const display = displayPath(request.cwd ?? env.cwd, request.path);
++			let host = display;
++			if (env.direct) {
++				host = checkDirect(env.direct.toHost(display));
++				// Resolve the parent, not a final symlink. A mount root has no accessible host parent.
++				const name = P.basename(display);
++				if (name === "." || name === ".." || P.dirname(host) !== env.direct.toHost(P.dirname(display))) host = (await resolveTarget(env.cwd, display)).real;
++				else host = checkDirect(P.join((await resolveTarget(env.cwd, P.dirname(display))).real, name));
++			}
++			const info = await probe(host, false);
+ 			return result("lstat", info === null ? null : describe(info));
+ 		}
+ 		case "read": {
+--- a/node_modules/@deepseek-ai/dsh-working-directory/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-working-directory/lib/index.js
+@@ -130,7 +130,9 @@
+ 	* default when none is recorded.
+ 	*/
+ 	get(session) {
+-		return this.workingDirectoryProjectionHandle.stateOf(session) ?? this.defaultDirectory;
++		const directory = this.workingDirectoryProjectionHandle.stateOf(session) ?? this.defaultDirectory;
++		const direct = globalThis[Symbol.for("dsh.go.direct")];
++		return direct ? direct.toHost(direct.toGuest(directory)) : directory;
+ 	}
+ 	/**
+ 	* Read the tool environment the Session's last `workspace-root/change` selected, without I/O. Project
+@@ -163,7 +165,7 @@
+ 			control.throwIfAborted();
+ 			agent.ctx.fiber.assertActive();
+ 			if (info?.type === "directory") {
+-				if (this.workingDirectoryProjectionHandle.stateOf(agent.session) === null) agent.session.append("workspace-root/change", { cwd: current });
++				if (this.workingDirectoryProjectionHandle.stateOf(agent.session) === null) agent.session.append("workspace-root/change", { cwd: globalThis[Symbol.for("dsh.go.direct")]?.toGuest(current) ?? current });
+ 				return current;
+ 			}
+ 			const original = agent.session.header.cwd ?? this.defaultDirectory;
+@@ -198,7 +200,8 @@
+ 		}));
+ 	}
+ 	contextText(session) {
+-		return `Current working directory: ${JSON.stringify(this.get(session))}.`;
++		const directory = this.get(session);
++		return `Current working directory: ${JSON.stringify(globalThis[Symbol.for("dsh.go.direct")]?.toGuest(directory) ?? directory)}.`;
+ 	}
+ 	async directory(path, cwd, signal, missing = () => new WorkingDirectoryError(`working-directory: directory does not exist: ${JSON.stringify(path)}`, "WORKING_DIRECTORY_NOT_FOUND")) {
+ 		const target = await this.ctx.fs.resolve(path, {
+@@ -213,7 +216,10 @@
+ 	commit(agent, directory, recovered, signal) {
+ 		signal.throwIfAborted();
+ 		agent.ctx.fiber.assertActive();
+-		const previous = this.get(agent.session);
++		const direct = globalThis[Symbol.for("dsh.go.direct")];
++		directory = direct?.toGuest(directory) ?? directory;
++		const current = this.get(agent.session);
++		const previous = direct?.toGuest(current) ?? current;
+ 		if (previous === directory) return;
+ 		agent.session.append("workspace-root/change", { cwd: directory });
+ 		const notice = createUserMessage({
+--- a/node_modules/@deepseek-ai/dsh-home-paths/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-home-paths/lib/index.js
+@@ -82,7 +82,9 @@
+ */
+ function resolveRoot(configured, env, envName, fallback) {
+ 	const fromEnv = env[envName];
+-	return resolve(expandHomePath(configured ?? (fromEnv !== void 0 && fromEnv.trim().length > 0 ? fromEnv : fallback())));
++	const path = resolve(expandHomePath(configured ?? (fromEnv !== void 0 && fromEnv.trim().length > 0 ? fromEnv : fallback())));
++	const direct = globalThis[Symbol.for("dsh.go.direct")];
++	return direct ? direct.toHost(direct.toGuest(path)) : path;
+ }
+ /**
+ * Label one resolved user-data root symbolically for user-facing display.
+--- a/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js
+@@ -11772,7 +11772,11 @@
+ function anchorInsertedPluginNames(patches, file) {
+ 	const base = dirname(resolve(file));
+ 	const visit = (entry) => {
+-		if (typeof entry.name === "string" && (isAbsolute(entry.name) || entry.name.startsWith("./") || entry.name.startsWith("../"))) entry.name = pathToFileURL(resolve(base, entry.name)).href;
++		if (typeof entry.name === "string" && (isAbsolute(entry.name) || entry.name.startsWith("./") || entry.name.startsWith("../"))) {
++			const path = resolve(base, entry.name);
++			const direct = globalThis[Symbol.for("dsh.go.direct")];
++			entry.name = pathToFileURL(direct ? direct.toHost(direct.toGuest(path)) : path).href;
++		}
+ 		if (entry.group && Array.isArray(entry.config)) entry.config.forEach(visit);
+ 	};
+ 	for (const patch of patches) patch.insert?.forEach(visit);
+--- a/node_modules/@deepseek-ai/dsh-subprocess-local/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-subprocess-local/lib/index.js
+@@ -1535,6 +1535,7 @@
+ 		if (failures.length > 1) throw new AggregateError(failures, "local subprocess teardown failed");
+ 	}
+ 	async resolveExecutable(command, env, signal) {
++		command = globalThis[Symbol.for("dsh.go.direct")]?.executable(command) ?? command;
+ 		if (command.length === 0) throw new Error("subprocess-local: executable must be non-empty");
+ 		signal?.throwIfAborted();
+ 		const environment = childEnv(env);
+@@ -1667,7 +1668,10 @@
+ 				options.cwd = scope.cwd;
+ 				options.env = scope.env;
+ 			}
+-			terminal = loadNodePty().spawn(scope?.command ?? file, scope?.args ?? [...launch.argv.slice(1)], options);
++			const program = scope?.command ?? file;
++			const args = scope?.args ?? [...launch.argv.slice(1)];
++			const plan = globalThis[Symbol.for("dsh.go.direct")]?.command(program, args, options);
++			terminal = loadNodePty().spawn(plan?.file ?? program, plan?.args ?? args, plan?.options ?? options);
+ 		} catch (error) {
+ 			scope?.cleanup();
+ 			activity?.dispose();
+--- a/node_modules/@deepseek-ai/dsh-sandbox-policy/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-sandbox-policy/lib/index.js
+@@ -136,7 +136,8 @@
+ 		this.defaultMode = config.mode;
+ 		const workspaceRoot = config.workspaceRoot ?? process.cwd();
+ 		if (!isExecutionWorldPath(workspaceRoot)) throw new Error("sandbox-policy: workspace root must be an absolute execution-world path without NUL bytes");
+-		this.workspaceRoot = workspaceRoot;
++		const direct = globalThis[Symbol.for("dsh.go.direct")];
++		this.workspaceRoot = direct?.toGuest(workspaceRoot) ?? workspaceRoot;
+ 		this.additionalWritableRoots = resolveAdditionalWritableRoots(config.additionalWritableRoots);
+ 	}
+ 	async [Service.init]() {
+@@ -193,7 +194,7 @@
+ 		const cwd = this.ctx.get("workingDirectory")?.get(session) ?? session.header.cwd;
+ 		if (cwd === void 0) return this.workspaceRoot;
+ 		if (!isExecutionWorldPath(cwd)) throw new SandboxInvalidRootError(cwd, "the Session working directory must be an absolute execution-world path without NUL bytes", "sandbox workspace root");
+-		return cwd;
++		return globalThis[Symbol.for("dsh.go.direct")]?.toGuest(cwd) ?? cwd;
+ 	}
+ 	/**
+ 	* Permit writes under one directory in this Session's future workspace-write
+--- a/node_modules/@deepseek-ai/dsh-sandbox/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-sandbox/lib/index.js
+@@ -245,6 +245,8 @@
+ };
+ /** Resolve existing directories, rejecting aliases that differ under the host's path comparison. */
+ function additionalRoot(path) {
++	const direct = globalThis[Symbol.for("dsh.go.direct")];
++	if (direct) path = direct.toHost(direct.toGuest(path));
+ 	let physical;
+ 	let directory;
+ 	try {
+@@ -254,6 +256,7 @@
+ 		throw new SandboxInvalidRootError(path, `cannot read the directory: ${String(error)}`);
+ 	}
+ 	if (!directory) throw new SandboxInvalidRootError(path, "expected an existing directory");
++	if (direct && (direct.requiresProot(physical) || !direct.containsExecutionPath(physical))) throw new SandboxInvalidRootError(path, "outside the direct execution world or requires compatible launch");
+ 	if (relative(path, physical) !== "") throw new SandboxInvalidRootError(path, `use the physical directory path ${JSON.stringify(physical)}; symlinked grants are not supported`);
+ 	return physical;
+ }
+@@ -268,9 +271,14 @@
+ *   outcome; inventing a fallback would grant a path the caller never named).
+ */
+ function canonicalPath(path) {
++	const direct = globalThis[Symbol.for("dsh.go.direct")];
++	if (direct) path = direct.toHost(direct.toGuest(path));
+ 	try {
+-		return realpathSync.native(path);
+-	} catch {
++		const real = realpathSync.native(path);
++		if (direct && (direct.requiresProot(real) || !direct.containsExecutionPath(real))) throw new SandboxInvalidRootError(path, "outside the direct execution world or requires compatible launch", "sandbox root");
++		return real;
++	} catch (error) {
++		if (error instanceof SandboxInvalidRootError) throw error;
+ 		return path;
+ 	}
+ }
+--- a/node_modules/@deepseek-ai/dsh-skill-filesystem/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-skill-filesystem/lib/index.js
+@@ -80,13 +80,13 @@
+ 		this.includeDefaultRoots = config.includeDefaultRoots ?? true;
+ 		this.dshHome = resolveDshHome(config.dshHome);
+ 		this.agentsHome = resolveAgentsHome(config.agentsHome);
+-		this.customSkillDirs = (config.customSkillDirs ?? []).map((root) => resolve(root));
++		this.customSkillDirs = (config.customSkillDirs ?? []).map(resolveLocalSkillPath);
+ 		this.watchManager = new SkillWatchManager(ctx, control.invalidate, resolveWatchConfig(config));
+ 		control.signal.addEventListener("abort", () => {
+ 			this.dispose();
+ 		}, { once: true });
+ 		const bundledSkillDir = config.bundledSkillDir ?? (this.includeDefaultRoots ? process.env.DSH_BUNDLED_SKILL_DIR : void 0);
+-		this.bundledSkillDir = bundledSkillDir === void 0 ? void 0 : resolve(bundledSkillDir);
++		this.bundledSkillDir = bundledSkillDir === void 0 ? void 0 : resolveLocalSkillPath(bundledSkillDir);
+ 		ctx.inject(["environments"], (scope) => {
+ 			this.environmentFiles = {
+ 				environments: scope.environments,
+@@ -188,7 +188,8 @@
+ 	async roots(cwd, environment) {
+ 		const roots = [];
+ 		if (this.includeDefaultRoots && cwd !== void 0) {
+-			const projectRoot = await findProjectRoot(resolve(cwd), this.files(false, environment));
++			const local = environment === void 0;
++			const projectRoot = await findProjectRoot(local ? resolveLocalSkillPath(cwd) : resolve(cwd), this.files(false, environment), local);
+ 			const place = environment === void 0 ? { projectRoot } : {
+ 				projectRoot,
+ 				environment
+@@ -871,11 +872,17 @@
+ 		lineStart = nextNewline + 1;
+ 	}
+ }
+-async function findProjectRoot(cwd, fs) {
++function resolveLocalSkillPath(value) {
++	const path = resolve(value);
++	const direct = globalThis[Symbol.for("dsh.go.direct")];
++	return direct ? direct.toHost(direct.toGuest(path)) : path;
++}
++async function findProjectRoot(cwd, fs, local) {
++	const direct = local ? globalThis[Symbol.for("dsh.go.direct")] : void 0;
+ 	let current = cwd;
+ 	while (true) {
+ 		if (await pathExists(join(current, ".git"), fs)) return current;
+-		const parent = dirname(current);
++		const parent = direct ? direct.toHost(dirname(direct.toGuest(current))) : dirname(current);
+ 		if (parent === current) return cwd;
+ 		current = parent;
+ 	}
+--- a/node_modules/@deepseek-ai/dsh-api-session-controller/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-api-session-controller/lib/index.js
+@@ -413,7 +413,8 @@
+ 	}
+ 	async createAgent(sessionId, cwd, composition) {
+ 		try {
+-			await mkdir(cwd, { recursive: true });
++			const direct = globalThis[Symbol.for("dsh.go.direct")];
++			await mkdir(direct ? await direct.prepareDirectory(direct.toGuest(cwd)) : cwd, { recursive: true });
+ 		} catch (error) {
+ 			throw new Error(`failed to ensure project directory "${cwd}": ${String(error)}`, { cause: error });
+ 		}
+@@ -430,14 +431,16 @@
+ 	/** The canonical spelling of a project directory, which new headers record; see SessionHeader.cwd. */
+ 	async canonical(cwd) {
+ 		const fs = this.ctx.get("fs");
+-		return fs === void 0 ? cwd : fs.processPath(await fs.resolve(cwd));
++		const path = fs === void 0 ? cwd : fs.processPath(await fs.resolve(cwd));
++		return globalThis[Symbol.for("dsh.go.direct")]?.toGuest(path) ?? path;
+ 	}
+ 	/**
+ 	* Whether a request names the directory a Session header records: by the recorded spelling, or by a
+ 	* spelling such as a symlink whose canonical form the header records.
+ 	*/
+ 	async namesDirectory(recorded, requested) {
+-		return recorded === requested || recorded !== void 0 && recorded === await this.canonical(requested);
++		const direct = globalThis[Symbol.for("dsh.go.direct")];
++		return recorded === requested || recorded !== void 0 && (direct?.toGuest(recorded) ?? recorded) === await this.canonical(requested);
+ 	}
+ 	agentOptions() {
+ 		const defaults = this.ctx.agentDefaultModel;

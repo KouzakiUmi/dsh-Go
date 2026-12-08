@@ -50,6 +50,8 @@ const Set<String> harnessRemoteAllowlist = {
   'messageFeedback/delete',
   'messageFeedback/list',
   'messageFeedback/put',
+  'models/catalog',
+  'models/initializeDefaultModel',
   'pluginInventory/list',
   'pluginManager/listBundles',
   'pluginManager/listPlugins',
@@ -101,6 +103,7 @@ const Set<String> harnessRemoteAllowlist = {
   'workspaceFiles/readRelated',
   'workspaceFiles/changes',
   'officeToPdf/render',
+  'officeKit/render',
   'officeToPdf/generation',
   'workspace/archiveSession',
   'workspace/create',
@@ -128,7 +131,7 @@ const Set<String> harnessRemoteAllowlist = {
 
 /// Endpoints whose binary results arrive as a base64 `data` string over the
 /// tunnel (locally they are multipart, which the HTTP carrier rejects).
-const Set<String> base64ResultEndpoints = {'workspaceFiles/readBytes', 'officeToPdf/render'};
+const Set<String> base64ResultEndpoints = {'workspaceFiles/readBytes', 'officeToPdf/render', 'officeKit/render'};
 
 /// Requests above this go through `harness.remote.transfer.*`.
 const int directRemoteCallBytes = 2 * 1024 * 1024;
@@ -239,6 +242,15 @@ class RemoteTunnelCarrier extends DshCarrier implements WorkspaceUploadCarrier {
 
   @override
   String? get hostVersion => _session?.isClosed == false ? _session?.harnessVersion : null;
+
+  @override
+  Future<T> withHostVersion<T>(Future<T> Function(String? version) dispatch) async {
+    final session = await _ensureSession();
+    if (!identical(session, _session) || session.isClosed) {
+      throw const DshCarrierLostException('Host changed before RPC dispatch');
+    }
+    return dispatch(session.harnessVersion);
+  }
 
   @override
   DshTracer? get tracer => _tracer;

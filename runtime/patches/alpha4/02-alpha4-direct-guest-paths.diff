@@ -1,0 +1,131 @@
+--- a/node_modules/@deepseek-ai/dsh-host-directory-picker-browse/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-host-directory-picker-browse/lib/index.js
+@@ -122,7 +122,9 @@
+ 	const path = join(parent, name);
+ 	let enterable = isDirectory;
+ 	if (!enterable && isSymbolicLink) try {
+-		enterable = (await raceAbort(stat(path), signal)).isDirectory();
++		const direct = globalThis[Symbol.for("dsh.go.direct")];
++		const host = direct ? await raceAbort(direct.prepareDirectory(path), signal) : path;
++		enterable = (await raceAbort(stat(host), signal)).isDirectory();
+ 	} catch {
+ 		/* v8 ignore next 2 -- an abort landing mid-probe needs a stalled stat; the per-candidate check in list covers the settled path. */
+ 		if (signal?.aborted) throw asError(signal.reason);
+@@ -163,14 +165,16 @@
+ 		return this.browseCapability;
+ 	}
+ 	async list(path, signal) {
+-		const home = homedir();
++		const direct = globalThis[Symbol.for("dsh.go.direct")];
++		const home = direct?.toGuest(homedir()) ?? homedir();
+ 		if (path !== void 0 && !fullyQualified(path)) throw new DirectoryPickerError("directory-unreadable", path, `cannot list "${path}": not a fully qualified path`);
+-		const target = resolve(path ?? home);
++		const target = resolve(direct?.toGuest(path ?? home) ?? path ?? home);
+ 		const keep = this.config.maxEntries + 1;
+ 		const window = [];
+ 		let evicted = false;
+ 		try {
+-			const opening = opendir(target);
++			const host = direct ? await raceAbort(direct.prepareDirectory(target), signal) : target;
++			const opening = opendir(host);
+ 			const level = await raceAbort(opening, signal).catch((error) => {
+ 				opening.then((dir) => dir.close().catch(swallowCloseFailure), () => {});
+ 				throw error;
+@@ -200,6 +204,7 @@
+ 		let truncated = evicted;
+ 		for (const candidate of window) {
+ 			signal?.throwIfAborted();
++			if (direct?.requiresProot(direct.toHost(join(target, candidate.name)))) continue;
+ 			const row = await directoryRow(target, candidate.name, candidate.isDirectory, candidate.isSymbolicLink, signal);
+ 			if (row === null) continue;
+ 			if (entries.length === this.config.maxEntries) {
+@@ -217,12 +222,18 @@
+ 		};
+ 	}
+ 	async createDirectory(path, name) {
++		const direct = globalThis[Symbol.for("dsh.go.direct")];
+ 		if (!fullyQualified(path)) throw new DirectoryPickerError("directory-create-failed", path, `cannot create under "${path}": not a fully qualified parent path`);
+-		const parent = resolve(path);
++		const parent = resolve(direct?.toGuest(path) ?? path);
+ 		if (name.trim() === "" || name === "." || name === ".." || /[/\\]/.test(name)) throw new DirectoryPickerError("directory-create-failed", join(parent, name), `"${name}" is not a single path segment`);
+ 		const target = join(parent, name);
+ 		try {
+-			await mkdir(target);
++			if (direct) {
++				// Resolve the parent, not the leaf: mkdir(existing symlink) must still report EEXIST.
++				const host = direct.toHost(target);
++				if (direct.requiresProot(host)) throw new Error("this directory needs compatible launch; turn off Direct engine");
++				await mkdir(host === join(direct.toHost(parent), name) ? join(await direct.prepareDirectory(parent), name) : await direct.prepareDirectory(target));
++			} else await mkdir(target);
+ 			return target;
+ 		} catch (error) {
+ 			if (typeof error === "object" && error !== null && "code" in error && error.code === "EEXIST") throw new DirectoryPickerError("directory-exists", target, `${target} already exists`);
+--- a/node_modules/@deepseek-ai/dsh-workspace/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-workspace/lib/index.js
+@@ -49,7 +49,18 @@
+ */
+ async function realpathNormalize(path) {
+ 	if (!fullyQualifiedWorkspacePath(path)) throw new TypeError(`Workspace path is not fully qualified: '${path}'`);
+-	return await realpath(path);
++	const direct = globalThis[Symbol.for("dsh.go.direct")];
++	if (!direct) return await realpath(path);
++	const guest = direct.toGuest(path);
++	const host = direct.toHost(guest);
++	const check = (value) => {
++		if (direct.requiresProot(value) || !direct.containsExecutionPath(value)) throw new Error("this directory needs compatible launch; turn off Direct engine");
++		return value;
++	};
++	return direct.toGuest(check(await realpath(check(host))));
++}
++function workspaceHostPath(guest) {
++	return globalThis[Symbol.for("dsh.go.direct")]?.toHost(guest) ?? guest;
+ }
+ //#endregion
+ //#region lib/types/entity.js
+@@ -124,7 +135,7 @@
+ 			} catch (error) {
+ 				throw new Error(`cannot attach session '${sessionId}' to workspace '${this.record.path}': its cwd '${header.cwd}' does not resolve, so it cannot be validated`, { cause: error });
+ 			}
+-			if (!(await stat(cwd)).isDirectory()) throw new Error(`cannot attach session '${sessionId}' to workspace '${this.record.path}': its cwd '${header.cwd}' is not a directory`);
++			if (!(await stat(workspaceHostPath(cwd))).isDirectory()) throw new Error(`cannot attach session '${sessionId}' to workspace '${this.record.path}': its cwd '${header.cwd}' is not a directory`);
+ 			if (cwd !== this.record.path) throw new Error(`cannot attach session '${sessionId}' to workspace '${this.record.path}': its cwd resolves to '${cwd}'`);
+ 			this.host.rememberSessionPath(sessionId, cwd);
+ 		}
+@@ -159,7 +170,8 @@
+ 	}
+ 	async status() {
+ 		try {
+-			return (await stat(this.record.path)).isDirectory() ? "ok" : "missing-dir";
++			const direct = globalThis[Symbol.for("dsh.go.direct")];
++			return (await stat(direct ? await direct.prepareDirectory(direct.toGuest(this.record.path)) : this.record.path)).isDirectory() ? "ok" : "missing-dir";
+ 		} catch {
+ 			return "missing-dir";
+ 		}
+@@ -382,7 +394,7 @@
+ async function resolveSessionCwd(cwd) {
+ 	try {
+ 		const path = await realpathNormalize(cwd);
+-		if (!(await stat(path)).isDirectory()) return {
++		if (!(await stat(workspaceHostPath(path))).isDirectory()) return {
+ 			status: "invalid",
+ 			reason: `cwd '${cwd}' is not a directory`,
+ 			missing: false
+@@ -478,7 +490,7 @@
+ 	*/
+ 	async create(path, title) {
+ 		const canonical = await realpathNormalize(path);
+-		if (!(await stat(canonical)).isDirectory()) throw new Error(`cannot create a workspace at '${canonical}': path is not a directory`);
++		if (!(await stat(workspaceHostPath(canonical))).isDirectory()) throw new Error(`cannot create a workspace at '${canonical}': path is not a directory`);
+ 		return await this.enqueueOperation(() => this.createCanonical(canonical, title));
+ 	}
+ 	/**
+@@ -502,7 +514,8 @@
+ 			if (state.workspaceIds.length > 0 || state.archivedSessionIds.length > 0 || sessions.list().length > 0 || (await this.listStoredHeaders()).length > 0) return void 0;
+ 			const path = await resolveDirectory();
+ 			if (!fullyQualifiedWorkspacePath(path)) throw new TypeError(`Workspace path is not fully qualified: '${path}'`);
+-			await mkdir(path, { recursive: true });
++			const direct = globalThis[Symbol.for("dsh.go.direct")];
++			await mkdir(direct ? await direct.prepareDirectory(direct.toGuest(path)) : path, { recursive: true });
+ 			const canonical = await realpathNormalize(path);
+ 			if ((await this.listStoredHeaders()).length > 0 || sessions.list().length > 0) return void 0;
+ 			return this.createCanonical(canonical, defaultWorkspaceTitle(path), true);

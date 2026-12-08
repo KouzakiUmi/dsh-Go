@@ -199,27 +199,31 @@ extension DshFilesApi on DshClient {
     }
   }
 
-  /// `officeToPdf/render`: the Host converts an Office file
+  bool get canRenderOfficePdf => supportsEndpoint('officeToPdf/render') || supportsEndpoint('officeKit/render');
+
+  /// The Host converts an Office file
   /// (DOC/DOCX/XLS/XLSX/PPT/PPTX) to PDF for a foreground preview; returns
   /// the PDF and the fonts the document wanted but the Host lacks.
-  Future<({Uint8List pdf, List<String> missingFonts})> renderOfficePdf(String sessionId, String path) async {
-    if (!supportsEndpoint('officeToPdf/render')) {
-      throw DshRemoteException('workspace-file/unsupported', 'this connection cannot convert Office files', {
-        'path': path,
+  Future<({Uint8List pdf, List<String> missingFonts})> renderOfficePdf(String sessionId, String path) =>
+      withHostContract((alpha4) async {
+        final endpoint = alpha4 ? 'officeKit/render' : 'officeToPdf/render';
+        if (!supportsEndpoint(endpoint)) {
+          throw DshRemoteException('workspace-file/unsupported', 'this connection cannot convert Office files', {
+            'path': path,
+          });
+        }
+        final value = asMapOrEmpty(
+          await rpc.call(endpoint, {
+            'workspaceFileScopeId': sessionId,
+            'path': path,
+            'priority': 'foreground',
+          }, const Duration(minutes: 3)),
+        );
+        return (
+          pdf: _bytesOf(value['data']),
+          missingFonts: [for (final font in asListOrEmpty(value['missingFonts'])) ?asString(font)],
+        );
       });
-    }
-    final value = asMapOrEmpty(
-      await rpc.call('officeToPdf/render', {
-        'workspaceFileScopeId': sessionId,
-        'path': path,
-        'priority': 'foreground',
-      }, const Duration(minutes: 3)),
-    );
-    return (
-      pdf: _bytesOf(value['data']),
-      missingFonts: [for (final font in asListOrEmpty(value['missingFonts'])) ?asString(font)],
-    );
-  }
 
   /// The whole file in memory (small files: thumbnails, previews).
   Future<Uint8List> readFileBytes(String sessionId, String path, {int? maxBytes}) async {

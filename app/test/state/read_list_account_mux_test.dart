@@ -14,9 +14,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../account/support.dart' show FakeBrowser;
 import '../plugins/support/fake_plugin_host.dart';
 import '../shell/golden_harness.dart' show FakeRuntime, FakeSettings;
 import 'read_list_refresh_test.dart' show FixedHost, ListHost;
+
+const _links = {'usageUrl': 'https://example.test/usage', 'topUpUrl': 'https://example.test/top_up'};
 
 // All identity, account, catalog, cache and mux classes are production classes.
 // Only the carrier controls when complete HTTP replies and mux frames arrive.
@@ -31,6 +34,8 @@ class _Carrier extends FakePluginCarrier {
   }
 
   final bool initialSignedIn;
+  @override
+  String? hostVersion;
   String label = 'A';
   String account = 'account-a';
   bool holdModels = false;
@@ -97,7 +102,7 @@ class _Link extends FakeMuxLink {
   void confirm({bool signedIn = true}) => frame!({
     'type': 'item',
     'streamId': account!,
-    'value': {'status': signedIn ? 'credential-stored' : 'signed-out'},
+    'value': {'status': signedIn ? 'credential-stored' : 'signed-out', 'links': _links, 'attempt': null},
   });
 
   void failAccount() => frame!({
@@ -123,6 +128,7 @@ class _Harness {
         activeHostProvider.overrideWith(FixedHost.new),
         activeConnectionProvider.overrideWithValue(AsyncData(HostConnection(client: client, isLocal: true))),
         accountApiProvider.overrideWithValue(api),
+        accountBrowserProvider.overrideWithValue(browser),
         localRuntimeProvider.overrideWith(
           () => FakeRuntime(
             const LocalRuntimeState(
@@ -145,6 +151,7 @@ class _Harness {
   }
 
   final _Carrier carrier;
+  final browser = FakeBrowser();
   late final DshClient client;
   late final DshAccountApi api;
   late final ProviderContainer c;
@@ -188,6 +195,101 @@ class _Harness {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  for (final wrapped in [false, true]) {
+    test('${wrapped ? 'wrapped' : 'legacy'} watch completes browser sign-in and initializes exactly once', () async {
+      final h = _Harness(initialSignedIn: false, watchModels: false);
+      h.carrier.hostVersion = wrapped ? '0.2.3-alpha.4' : '0.2.2-rc.1';
+      final init = wrapped ? 'models/initializeDefaultModel' : 'session/initializeDefaultModel';
+      h.carrier.handlers[init] = (_) => null;
+      await h.flush();
+      final link = h.carrier.links.single;
+      void emit(String type, Map<String, Object?> state) => link.frame!({
+        'type': 'item',
+        'streamId': link.account!,
+        'value': wrapped
+            ? {
+                'type': type,
+                'state': {...state, 'links': _links},
+              }
+            : {...state, 'links': _links},
+      });
+
+      final result = h.controller.signIn();
+      await h.flush();
+      final preparing = {
+        'status': 'signed-out',
+        'attempt': {'id': 'watch-attempt', 'phase': 'initializing'},
+      };
+      h.carrier.starts.single.complete(preparing);
+      await h.flush();
+      h.carrier.states.single.complete(preparing);
+      await h.flush();
+      emit('snapshot', {
+        'status': 'signed-out',
+        'attempt': {
+          'id': 'watch-attempt',
+          'phase': 'waiting-browser',
+          'authorizeUrl': 'https://example.test/authorize',
+        },
+      });
+      await h.flush();
+      expect(h.account.stage, SignInStage.waitingBrowser);
+      expect(h.account.attemptId, 'watch-attempt');
+      expect(h.browser.opened.single.toString(), 'https://example.test/authorize');
+
+      final signedIn = {
+        'status': 'credential-stored',
+        'attempt': {'id': 'watch-attempt', 'phase': 'succeeded'},
+      };
+      emit('credentials-changed', signedIn);
+      emit('snapshot', signedIn);
+      await h.flush();
+      expect(h.account.signedIn, isTrue);
+      expect(await result, SignInResult.success);
+      expect(h.carrier.argsOf(init), hasLength(1));
+      expect(h.carrier.argsOf(wrapped ? 'session/initializeDefaultModel' : 'models/initializeDefaultModel'), isEmpty);
+      expect(h.carrier.states, hasLength(1), reason: 'valid watch items do not trigger getState recovery');
+    });
+  }
+
+  test('malformed watch items report protocol errors rather than accepting top-level or nested status', () async {
+    final h = _Harness(initialSignedIn: false, watchModels: false);
+    await h.flush();
+    final views = <AccountView>[];
+    final errors = <Object>[];
+    final sub = h.api.watch().listen(views.add, onError: errors.add);
+    await h.flush();
+    final link = h.carrier.links.single;
+    final watchId = link.account!;
+    const signedIn = {'status': 'credential-stored', 'links': _links, 'attempt': null};
+    const malformed = [
+      {'type': 'unknown', 'state': signedIn, 'status': 'credential-stored'},
+      {'state': signedIn},
+      {'type': 'snapshot', 'status': 'credential-stored'},
+      {'type': 'credentials-changed', 'state': 'credential-stored'},
+      {'status': 'credential-stored', 'links': _links},
+      {'status': 'credential-stored', 'attempt': null},
+      {
+        'status': 'credential-stored',
+        'links': _links,
+        'attempt': {'id': 'x', 'phase': 'unknown'},
+      },
+      {
+        'type': 'snapshot',
+        'state': {'status': 'unknown'},
+      },
+    ];
+    for (final item in malformed) {
+      link.frame!({'type': 'item', 'streamId': watchId, 'value': item});
+    }
+    await h.flush();
+    expect(errors, hasLength(malformed.length));
+    expect(errors, everyElement(isA<DshProtocolException>()));
+    expect(views.any((v) => v.signedIn), isFalse);
+    await sub.cancel();
+    expect(link.cancelled, contains(watchId));
+  });
 
   test('same-object ready reactively withdraws identity before account first frame without a catalog reader', () async {
     final h = _Harness(watchModels: false);
@@ -411,6 +513,7 @@ void main() {
     await h.flush();
     Map<String, Object?> view(String id, String phase) => {
       'status': 'signed-out',
+      'links': _links,
       'attempt': {'id': id, 'phase': phase},
     };
     final signingIn = h.controller.signIn();

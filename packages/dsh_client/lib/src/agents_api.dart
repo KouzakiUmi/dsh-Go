@@ -175,8 +175,8 @@ class SubagentAddress {
   int get hashCode => Object.hash(parentSessionId, childSessionId, mode);
 }
 
-/// A one-shot child (or one whose parent cannot take it back) refused a
-/// follow-up message. [toString] is the user-facing reason.
+/// This child cannot be controlled through its parent. [toString] is the
+/// user-facing reason.
 final class SubagentReadOnlyException implements Exception {
   const SubagentReadOnlyException(this.message);
 
@@ -267,6 +267,14 @@ extension SubagentsApi on DshClient {
     return resolved;
   }
 
+  // Alpha.4 authorizes a user against the target child, not the supplied
+  // parent. A local route (even a cached catalog row) cannot replace that
+  // server-side check, and extra fields on a prompt are not an authority.
+  Future<Object?> _callThroughParent(String method, Map<String, Object?> args) => withHostContract((alpha4) {
+    if (alpha4) throw const SubagentReadOnlyException('当前主机不支持按上级对话控制子代理，请在主机网页操作');
+    return rpc.call(method, args);
+  });
+
   /// `subagents/prompt`: one human message for a continuable child, delivered
   /// through its exact live parent. Returns the request id (echoed like a
   /// `session/prompt` one). One-shot children throw
@@ -286,7 +294,7 @@ extension SubagentsApi on DshClient {
     }
     final id = requestId ?? uuidV4();
     try {
-      await rpc.call('subagents/prompt', {
+      await _callThroughParent('subagents/prompt', {
         'request': {
           'requestId': id,
           'parentSessionId': resolved.parentSessionId,
@@ -315,7 +323,7 @@ extension SubagentsApi on DshClient {
   Future<void> interruptSubagent(SubagentAddress route) async {
     final resolved = await resolveSubagentMode(route);
     if (resolved.mode == SubagentMode.oneShot) return;
-    await rpc.call('subagents/interruptByParent', {
+    await _callThroughParent('subagents/interruptByParent', {
       'childSessionId': resolved.childSessionId,
       'parentSessionId': resolved.parentSessionId,
       'mode': SubagentMode.continuable.wire,

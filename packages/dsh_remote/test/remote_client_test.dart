@@ -161,6 +161,64 @@ void main() {
   });
 
   group('connectHost + DshClient over the tunnel', () {
+    for (final alpha4 in [false, true]) {
+      final version = alpha4 ? '0.2.3-alpha.4' : '0.2.2-rc.1';
+      test('model and office calls use the connected descriptor $version over the tunnel', () async {
+        final descriptor = server.devices[host.deviceId]!.descriptor;
+        descriptor['harnessVersion'] = alpha4 ? '0.2.2-rc.1' : '0.2.3-alpha.4';
+        final target = await signInAndFindHost();
+        expect(target.harnessVersion, isNot(version));
+        descriptor['harnessVersion'] = version;
+        final client = await account.connectHost(target, muxOptions: fastMux);
+        expect(client.remoteCarrier!.session!.harnessVersion, version);
+        final catalog = alpha4 ? 'models/catalog' : 'session/modelCatalog';
+        final initialize = alpha4 ? 'models/initializeDefaultModel' : 'session/initializeDefaultModel';
+        final render = alpha4 ? 'officeKit/render' : 'officeToPdf/render';
+        host.handlers[catalog] = (_) => {
+          'ok': true,
+          'value': {
+            'groups': [
+              {
+                'id': 'fixture',
+                'models': [
+                  {'id': 'remote-model'},
+                ],
+              },
+            ],
+          },
+        };
+        host.handlers[initialize] = (_) => {'ok': true, 'value': null};
+        host.handlers[render] = (_) => {
+          'ok': true,
+          'value': {
+            'data': 'JVBERg==',
+            'missingFonts': ['Fixture Font'],
+          },
+        };
+        expect((await client.listModels()).models.single.id, 'remote-model');
+        await client.initializeDefaultModel();
+        final result = await client.renderOfficePdf('s1', 'report.docx');
+        expect(result.pdf, [37, 80, 68, 70]); // %PDF
+        expect(result.missingFonts, ['Fixture Font']);
+        expect(host.calls.map((call) => call.$1), [catalog, initialize, render]);
+        expect(host.calls.map((call) => call.$2), [
+          isEmpty,
+          isEmpty,
+          {'workspaceFileScopeId': 's1', 'path': 'report.docx', 'priority': 'foreground'},
+        ]);
+
+        // A shared client allow-list cannot grant permission on this Host.
+        host.deniedCalls.add(initialize);
+        host.rpcMethods.clear();
+        await expectLater(
+          client.initializeDefaultModel(),
+          throwsA(isA<DshRemoteException>().having((e) => e.code, 'code', 'METHOD_NOT_ALLOWED')),
+        );
+        expect(host.rpcMethods, ['harness.remote.call'], reason: 'no retry, alias, or transfer on refusal');
+        expect(host.calls, hasLength(3), reason: 'the Host did not dispatch the denied write');
+      });
+    }
+
     for (final version in ['0.2.2-alpha.2', '0.2.1-rc.4', null]) {
       test('activation uses fresh descriptor $version, never stale host listing', () async {
         server.devices[host.deviceId]!.descriptor['harnessVersion'] = '0.2.2-alpha.2';

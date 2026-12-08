@@ -25,6 +25,7 @@ import 'rpc_envelope.dart';
 enum BackgroundListKind {
   sessions('session/list'),
   models('session/modelCatalog'),
+  modelsAlpha4('models/catalog'),
   providers('llm/listProviders'),
   configurableProviders('llm/listConfigurableProviders'),
   providerSettings('settings/describe'),
@@ -525,6 +526,7 @@ Object? _readListValue(BackgroundListKind kind, Object? value) {
       rows(items.length);
       return items.map(SessionSummary.fromJson).toList(growable: false);
     case BackgroundListKind.models:
+    case BackgroundListKind.modelsAlpha4:
       final groups = asListOrEmpty(map['groups']);
       rows(groups.length);
       var count = 0;

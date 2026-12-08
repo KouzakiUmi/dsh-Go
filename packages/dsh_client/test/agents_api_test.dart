@@ -196,6 +196,23 @@ void main() {
   });
 
   group('routing', () {
+    String boot(String version) =>
+        '<script>globalThis["__DSH_BOOT__"] = {"rev":"test","entries":[],"release":{"version":"$version"}}</script>';
+
+    setUp(() => host.indexHtml = boot('0.2.2-rc.1'));
+
+    test('alpha.4 cannot submit or stop on behalf of a parent', () async {
+      host.indexHtml = boot('0.2.3-alpha.4');
+      final client = await connect();
+      client.routeSubagent(
+        const SubagentAddress(parentSessionId: _parent, childSessionId: _child, mode: SubagentMode.continuable),
+      );
+      final readOnly = throwsA(isA<SubagentReadOnlyException>().having((e) => e.message, 'reason', contains('上级对话')));
+      await expectLater(client.prompt(_child, 'hi'), readOnly);
+      await expectLater(client.cancel(_child), readOnly);
+      expect(host.rpcCalls, isEmpty);
+    });
+
     test('a routed child follows, pages, prompts and stops through its parent', () async {
       final requests = <Map<String, Object?>>[];
       host.onOpen = (socket, streamId, endpoint, payload) {

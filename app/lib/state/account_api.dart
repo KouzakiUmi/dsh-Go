@@ -9,14 +9,14 @@
 /// Wire (unary `POST /api/account/<method>`, stream on `/api/remote.mux`):
 /// ```text
 /// account/getState                                  -> AccountView
-/// account/watch            (stream, args {})        -> AccountView, AccountView, ...
+/// account/watch            (stream, args {})        -> AccountView (legacy) or {type, state: AccountView}
 /// account/startSignIn      {client, callbackOrigin, loginSource} -> AccountView
 /// account/cancelSignIn     {attemptId}              -> AccountView
 /// account/signOut          {client}                 -> AccountView
 /// account/getProfile       {client}                 -> {status:'ready', value:{id,name,contact,avatarUrl}} | {status:'failed'} | null
 /// account/getBalance       {client}                 -> {status:'ready', value:[wallet], bonusWallets:[wallet]} | {status:'failed'} | null
 /// account/hasRunningAccountTasks                    -> bool
-/// session/initializeDefaultModel                    -> void
+/// session/initializeDefaultModel (alpha.4: models/initializeDefaultModel) -> void
 /// ```
 library;
 
@@ -160,6 +160,40 @@ class AccountView {
       links: AccountLinks.fromJson(map['links']),
       attempt: SignInAttempt.fromJson(map['attempt']),
     );
+  }
+
+  /// Only watch items may wrap the view. A malformed update must not be
+  /// accepted as a legacy view just because it has a top-level status.
+  static AccountView _fromWatchItem(Object? item) {
+    var map = _asMap(item);
+    if (map != null && (map.containsKey('type') || map.containsKey('state'))) {
+      map = switch (map['type']) {
+        'snapshot' || 'credentials-changed' => _asMap(map['state']),
+        _ => throw const DshProtocolException('invalid account watch update type'),
+      };
+    }
+    // A malformed attempt isn't the same as no attempt: dropping its ID
+    // would feed the state machine a different account transition.
+    if (map == null || !map.containsKey('attempt')) {
+      throw const DshProtocolException('invalid account watch view');
+    }
+    final raw = map['attempt'];
+    final attempt = _asMap(raw);
+    if (attempt != null) {
+      final expires = attempt['expiresAt'];
+      if (attempt.containsKey('authorizeUrl') && attempt['authorizeUrl'] is! String ||
+          attempt.containsKey('expiresAt') &&
+              (expires is! num || !expires.isFinite || expires.abs() > 8640000000000000) ||
+          attempt.containsKey('errorCode') && attempt['errorCode'] is! String) {
+        throw const DshProtocolException('invalid account watch attempt');
+      }
+    }
+    final view = fromJson(map);
+    if (view.links == null ||
+        raw != null && (view.attempt == null || view.attempt!.errorCode == SignInErrorCode.unknown)) {
+      throw const DshProtocolException('invalid account watch view');
+    }
+    return view;
   }
 }
 
@@ -322,7 +356,7 @@ class DshAccountApi implements AccountApi {
           await for (final item in stream.items) {
             if (stopped) break;
             try {
-              controller.add(AccountView.fromJson(item));
+              controller.add(AccountView._fromWatchItem(item));
             } on DshProtocolException catch (error) {
               controller.addError(error);
             }
@@ -391,9 +425,7 @@ class DshAccountApi implements AccountApi {
   Future<bool> hasRunningAccountTasks() async => await client.rpc.call('account/hasRunningAccountTasks') == true;
 
   @override
-  Future<void> initializeDefaultModel() async {
-    await client.rpc.call('session/initializeDefaultModel');
-  }
+  Future<void> initializeDefaultModel() => client.initializeDefaultModel();
 }
 
 /// `http://127.0.0.1:<port>` for a local engine base URL, or null when the Host

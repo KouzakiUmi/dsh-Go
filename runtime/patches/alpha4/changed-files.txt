@@ -1,0 +1,12 @@
+node_modules/@deepseek-ai/dsh-fs-local/lib/index.js
+node_modules/@deepseek-ai/dsh-util-file-operations/lib/index.js
+node_modules/@deepseek-ai/dsh-working-directory/lib/index.js
+node_modules/@deepseek-ai/dsh-home-paths/lib/index.js
+node_modules/@deepseek-ai/dsh-app-boot/lib/index.js
+node_modules/@deepseek-ai/dsh-subprocess-local/lib/index.js
+node_modules/@deepseek-ai/dsh-sandbox-policy/lib/index.js
+node_modules/@deepseek-ai/dsh-sandbox/lib/index.js
+node_modules/@deepseek-ai/dsh-skill-filesystem/lib/index.js
+node_modules/@deepseek-ai/dsh-api-session-controller/lib/index.js
+node_modules/@deepseek-ai/dsh-host-directory-picker-browse/lib/index.js
+node_modules/@deepseek-ai/dsh-workspace/lib/index.js

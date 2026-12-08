@@ -61,6 +61,7 @@ void main() {
           'running': true,
           'blank': false,
           'agentAvailable': true,
+          'formatStatus': 'current',
           'cwd': '/with space/中文',
           'parentSessionId': 'parent',
           'origin': 'subagent',
@@ -69,6 +70,9 @@ void main() {
             'asOfSeq': 7,
             'values': {
               'title': '原始标题',
+              'modelSelection': {
+                'next': {'provider': 'example', 'model': 'm'},
+              },
               'future': {'x': 2},
             },
           },
@@ -101,6 +105,9 @@ void main() {
         expect(row.updatedAt.millisecondsSinceEpoch, 12345);
         expect(row.isSubagent, isTrue);
         expect(row.parentSessionId, 'parent');
+        expect(row.title, '原始标题');
+        expect(row.projectionsKind, 'cached');
+        expect(row.projections.nextModel?.model, 'm');
         expect(row.projections.values['future'], {'x': 2});
       });
 

@@ -50,10 +50,20 @@ class RuntimeInstaller(
 
     private val engineUpgrade = EngineUpgrade(baseDir, sync)
 
-    fun installedVersion(): String? =
-        if (!engineUpgrade.isPending() && rootfs.isDirectory && versionFile.isFile) versionFile.readText().trim().ifEmpty { null } else null
+    /** Migrated runtimes may intentionally differ from the APK bundle; require an exact metadata match. */
+    private fun inheritedVersion(): String? {
+        if (engineUpgrade.isPending() || !rootfs.isDirectory) return null
+        val marker = File(baseDir, "inherited-runtime.version")
+        val metadata = File(rootfs, "etc/dsh-app/runtime.json")
+        if (!marker.isFile || !metadata.isFile) return null
+        val version = marker.readText().trim().ifEmpty { return null }
+        return runCatching { JSONObject(metadata.readText()).getString("runtimeVersion") }.getOrNull()?.takeIf { it == version }
+    }
 
-    fun isCurrent(): Boolean = installedVersion() == manifest.runtimeVersion
+    fun installedVersion(): String? = inheritedVersion()
+        ?: if (!engineUpgrade.isPending() && rootfs.isDirectory && versionFile.isFile) versionFile.readText().trim().ifEmpty { null } else null
+
+    fun isCurrent(): Boolean = inheritedVersion() != null || installedVersion() == manifest.runtimeVersion
 
     /** A current runtime skips install(), but an interrupted final cleanup can still need this. */
     fun cleanupCommittedUpgrade() = engineUpgrade.cleanupCommitted()

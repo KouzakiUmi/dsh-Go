@@ -41,6 +41,10 @@ abstract class DshCarrier {
   /// if this transport has one. Unknown/disconnected transports return null.
   String? get hostVersion => null;
 
+  /// Dispatch using this link's release. Lazy carriers must establish their
+  /// authenticated session first, not consult a saved Host listing.
+  Future<T> withHostVersion<T>(Future<T> Function(String? version) dispatch) => dispatch(hostVersion);
+
   /// Optional wire tracer (`bin/probe.dart --record`).
   DshTracer? get tracer;
 

@@ -98,7 +98,11 @@ class _Link extends FakeMuxLink {
   void confirm({bool signedIn = true}) => frame!({
     'type': 'item',
     'streamId': account!,
-    'value': {'status': signedIn ? 'credential-stored' : 'signed-out'},
+    'value': {
+      'status': signedIn ? 'credential-stored' : 'signed-out',
+      'links': {'usageUrl': 'u', 'topUpUrl': 't'},
+      'attempt': null,
+    },
   });
 
   void failAccount() => frame!({

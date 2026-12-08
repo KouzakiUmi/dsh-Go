@@ -919,6 +919,9 @@ class FakeRemoteHost {
   /// Unary handlers by endpoint; default: `gateway/not-found`.
   final Map<String, Map<String, Object?> Function(Map<String, Object?> args)> handlers = {};
 
+  /// Simulate an older Host plugin with a narrower unary allow-list.
+  final Set<String> deniedCalls = {};
+
   /// Optional unary reply gate, after execution but before the encrypted reply.
   Future<void> Function(String endpoint)? beforeUnaryResponse;
 
@@ -1226,7 +1229,7 @@ class FakeRemoteHost {
         respond(await upload(method, params));
       case 'harness.remote.call':
         final endpoint = params['endpoint']! as String;
-        if (!harnessRemoteAllowlist.contains(endpoint)) {
+        if (!harnessRemoteAllowlist.contains(endpoint) || deniedCalls.contains(endpoint)) {
           return reject('METHOD_NOT_ALLOWED', 'Not allowed.');
         }
         final result = _dispatch(connection, endpoint, params['payload']);

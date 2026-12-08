@@ -10,6 +10,7 @@ import 'dart:typed_data';
 import 'agents_api.dart';
 import 'background_session_read.dart';
 import 'carrier.dart';
+import 'client_inventory_api.dart';
 import 'session_activation.dart';
 import 'connection.dart';
 import 'errors.dart';
@@ -282,6 +283,62 @@ class DshClient {
   final DshCarrier carrier;
   final DshRpc rpc;
   final DshMux mux;
+
+  MuxGeneration? _contractGeneration;
+  DshCookie? _contractCookie;
+  Future<String>? _contractVersion;
+
+  /// Select the contract before dispatch; never retry a write under another
+  /// route. HTTP evidence comes only from this authenticated index; replacing
+  /// the cookie or ready generation invalidates it.
+  Future<T> withHostContract<T>(Future<T> Function(bool alpha4) dispatch) async {
+    final transport = carrier;
+    if (transport is! DshHttpCarrier) {
+      return transport.withHostVersion((version) => dispatch(version == '0.2.3-alpha.4'));
+    }
+    final connection = transport.connection;
+    final cookie = connection.cookie;
+    // No authenticated release descriptor: preserve the original SDK behavior
+    // rather than probing an anonymous page or trying an alternate endpoint.
+    if (cookie == null) return dispatch(false);
+    final generation = switch (mux.state) {
+      DshConnectionState.idle => null, // HTTP-only caller
+      _ => mux.generation ?? await mux.ready(timeout: connection.connectTimeout),
+    };
+    if (!identical(cookie, connection.cookie)) throw const DshCarrierLostException('Host cookie changed');
+    if (!identical(_contractCookie, cookie) || !identical(_contractGeneration, generation)) {
+      _contractGeneration = generation;
+      _contractCookie = cookie;
+      _contractVersion = null;
+    }
+    final reading = _contractVersion ??= _readHttpRelease(connection);
+    final String version;
+    try {
+      version = await reading;
+    } catch (_) {
+      if (identical(reading, _contractVersion)) _contractVersion = null;
+      rethrow;
+    }
+    if (!identical(cookie, connection.cookie) ||
+        !identical(mux.generation, generation) ||
+        (generation == null && mux.state != DshConnectionState.idle)) {
+      throw const DshCarrierLostException('Host changed before RPC dispatch');
+    }
+    return dispatch(version == '0.2.3-alpha.4');
+  }
+
+  Future<String> _readHttpRelease(DshConnection connection) async {
+    final response = await connection.get(
+      '/',
+      maxResponseBytes: webBootMaxPageBytes,
+      followRedirects: false,
+      timeout: connection.connectTimeout,
+    );
+    if (response.statusCode != 200) throw DshHttpException(response.statusCode, 'Host release lookup failed');
+    final version = parseWebBootGraph(response.text)?.release?.version;
+    if (version == null) throw const DshProtocolException('Missing Host release in authenticated boot graph');
+    return version;
+  }
 
   /// The HTTP connection of the default carrier (cookie, health check).
   ///
@@ -741,12 +798,17 @@ class DshClient {
   // ---------------------------------------------------------------------------
   // Models, permissions and provider keys
 
-  /// `session/modelCatalog`: providers, models, reasoning efforts, default.
-  Future<ModelCatalog> listModels() async {
-    final read = tryBackgroundListRead(BackgroundListKind.models);
+  /// Providers, models, reasoning efforts and default for this Host release.
+  Future<ModelCatalog> listModels() => withHostContract((alpha4) async {
+    final kind = alpha4 ? BackgroundListKind.modelsAlpha4 : BackgroundListKind.models;
+    final read = tryBackgroundListRead(kind);
     if (read != null) return (await read) as ModelCatalog;
-    return ModelCatalog.fromJson(await rpc.call('session/modelCatalog'));
-  }
+    return ModelCatalog.fromJson(await rpc.call(kind.endpoint));
+  });
+
+  Future<void> initializeDefaultModel() => withHostContract((alpha4) async {
+    await rpc.call(alpha4 ? 'models/initializeDefaultModel' : 'session/initializeDefaultModel');
+  });
 
   /// Switch this session's model, retaining the selection-only API.
   Future<ModelSelection> setModel(
