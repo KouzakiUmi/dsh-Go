@@ -36,6 +36,17 @@
 - `models/catalog`：空 args 成功；`models/initializeDefaultModel`：空 args 到达业务层。
 - `officeToPdf/render`：HTTP 404；`officeKit/render`：要求 `workspaceFileScopeId`、`path`、`priority`，与旧参数一致。
 
+## Profile 与鉴权同步状态
+
+- 鉴权数据已同步：`.credentials.yaml`、`.env`、`.openai-codex-auth.json`、`.xai-oauth-models.json` 均存在；alpha4 模型列表可用。
+- `dsh-go/ui.json` 与 `dsh-go/ui.status.json` 已同步。
+- 当前 active `web` 已切换为完整 alpha4 profile；原最小 profile 备份为 `web.minimal-alpha4`，rc1 原 profile 保留为 `web.full-rc1`。
+- 完整 profile 迁移：移除 `@ccch1mneyyy/dsh-media`，将 `@deepseek-ai/dsh-mcp-client` 对齐 alpha4，并显式禁用 alpha4 默认注入的 `office-kit`、`skill-office`、`tool-document`。
+- alpha4 的 `tool-document` 位于 standard/PTC preset 的嵌套 `config.plugins`，顶层 disable 无效；已用完整 preset 列表覆盖并仅移除该子项。
+- 候选 `--dump-config` 已成功（exit 0）：无 media/tool-document，mcp-context7 保留，office-kit/skill-office 为 disabled。
+- 完整 profile 真机 direct-chroot 启动成功；模型列表 56 个、19 组，默认 `stepfun/step-5 (max)`；旧对话列表可读。
+- bridge inventory 224 个包：dshmarket、KXYAI、context、volcengine、grok-kit、kiro、google-one、unified-router、local-gpu、patch-edit-plus 均在；media、office-kit、skill-office、tool-document 均不在。
+
 ## 前端适配验证
 
 - 模型 catalog/default 与 Office 端点按认证后的 Host release 固定选择，不重发写操作。
