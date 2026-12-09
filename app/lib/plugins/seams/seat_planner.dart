@@ -176,9 +176,14 @@ class SlotAdapterRegistry {
         items.add(SeatItem.hidden(o));
         continue;
       }
-      final adapter = override == null || override == SeatOverride.native
+      var adapter = override == null || override == SeatOverride.native
           ? adapterFor(o, inventory.infoOf(o.package))
           : null;
+      // A reported settings component owns this exact cell. A matching Config
+      // namespace describes the plugin's profile, not the UI it registered.
+      if (adapter is SchemaConfigAdapter && override == null && seat.webAvailable && inventory.reports(o)) {
+        adapter = null;
+      }
       if (adapter != null) {
         items.add(SeatItem.native(o, adapter));
         if (override == null && adapter is SchemaConfigAdapter && o.slot != Slots.rowConfig && seat.webAvailable) {

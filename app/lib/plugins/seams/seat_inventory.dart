@@ -132,6 +132,10 @@ class SeatInventory {
 
   bool isOfficial(String package) => packages[package]?.official ?? isOfficialPackageName(package);
 
+  /// Whether the host reported this exact client component.
+  bool reports(SlotOccupant o) =>
+      !o.inferred && (occupancy?[o.slot]?.any((item) => item.package == o.package && item.cell == o.cell) ?? false);
+
   /// The occupants of [slot] (official ones included; the planner skips
   /// them): the bridge's table, plus Tier A guesses while that table is
   /// missing or stale. [package] and [cell] narrow the list.

@@ -202,7 +202,7 @@ class IslandRecipeBook {
       case 'settings':
         if (cell.isEmpty) return at(web: {'settings': 'general'});
         if (officialSettings.contains(cell)) return at(web: {'settings': cell});
-        if (names.isEmpty) return null;
+        if (names.isEmpty && (spec.package == null || spec.package!.isEmpty)) return null;
         return at(web: {'settings': true}, then: {'settings': names});
       case 'sidebar':
         if (spec.package == null || spec.package!.isEmpty || cell.isEmpty) return null;

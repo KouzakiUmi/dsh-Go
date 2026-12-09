@@ -200,6 +200,23 @@
     return document.querySelector('[data-shortcut-modal="settings"]');
   }
 
+  // SettingsRoot owns the navigation rail. A selected section can add its own nav.
+  function settingsRows(dialog) {
+    var rail = Array.prototype.find.call(dialog.children, function (child) { return child.tagName === 'NAV'; }) ||
+      Array.prototype.find.call(dialog.querySelectorAll('nav'), function (nav) {
+        for (var parent = nav.parentElement; parent !== dialog; parent = parent.parentElement) {
+          if (parent.hasAttribute('data-slot')) return false;
+        }
+        return true;
+      });
+    return rail ? Array.prototype.filter.call(rail.querySelectorAll('button'), function (button) {
+      for (var parent = button.parentElement; parent !== rail; parent = parent.parentElement) {
+        if (parent.tagName === 'BUTTON' || parent.tagName === 'NAV' || parent.hasAttribute('data-slot')) return false;
+      }
+      return true;
+    }) : [];
+  }
+
   // Section ids are not on the DOM. Use the live ledger's label for this id
   // (the WebView may use a different language), then registered names supplied
   // by the app on older hosts. Never match a prefix or a button in the body.
@@ -218,7 +235,7 @@
         if (entries.some(function (o) { return o.cell !== key && names.indexOf(labelsOf([o.label])[0]) >= 0; })) return [];
       } catch (e) {}
     }
-    return Array.prototype.filter.call(dialog.querySelectorAll('nav button'), function (button) {
+    return settingsRows(dialog).filter(function (button) {
       // The settings shell renders its label after the decorative icon.
       var label = button.lastElementChild || button;
       return names.indexOf(button.getAttribute('aria-label') || text(label)) >= 0;

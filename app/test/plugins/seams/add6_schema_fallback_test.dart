@@ -64,6 +64,7 @@ EngineSettings nestedSettings({bool native = true}) {
 SeatInventory reported(EngineSettings settings, String slot) {
   final inventory = fixture.inventoryFor(settings);
   return SeatInventory(
+    tier: ClientInventoryTier.bridge,
     packages: inventory.packages,
     webReachable: true,
     occupancy: {
@@ -79,7 +80,9 @@ void main() {
     expect(fields, hasLength(1));
     expect(fields.single.fallbackNode, isNotNull);
     expect(hasFormFields(empty[fixture.primary]!), isFalse);
-    final hidden = fixture.settingsFor({fixture.primary: ['hidden']});
+    final hidden = fixture.settingsFor({
+      fixture.primary: ['hidden'],
+    });
     expect(schemaSections(hidden[fixture.primary]!), isEmpty);
   });
   test('a wholly unsupported nested namespace collapses once at its root', () {
@@ -134,7 +137,7 @@ void main() {
   for (final brightness in Brightness.values) {
     for (final scale in [1.3, 2.0]) {
       for (final entry in ['bundle', 'settings-hub']) {
-        testWidgets('two sibling rows remain accessible at 320dp $scale $brightness $entry', (tester) async {
+        testWidgets('plugin settings targets remain accessible at 320dp $scale $brightness $entry', (tester) async {
           final settings = fixture.settingsFor({
             fixture.primary: ['paragraph'],
             fixture.secondary: ['@callable'],
@@ -162,23 +165,35 @@ void main() {
               settingsProvider.overrideWith(() => FakeSettings(const AppSettings(loaded: true))),
               engineSettingsProvider.overrideWith(() => _Settings(settings)),
               installedPluginsProvider.overrideWith(() => _Installed(settings)),
-              seatInventoryProvider.overrideWith((ref) => reported(settings, slot)),
+              seatInventoryProvider.overrideWith(
+                (ref) => entry == 'bundle' ? fixture.inventoryFor(settings) : reported(settings, slot),
+              ),
               islandBudgetProvider.overrideWithValue(const NoIslandBudget()),
             ],
           );
           tester.view.devicePixelRatio = 1;
           tester.view.physicalSize = const Size(320, 900);
           await settle(tester);
-          expect(find.byType(SchemaUnsupportedField), findsNWidgets(2));
-          expect(tester.widgetList<SchemaUnsupportedField>(find.byType(SchemaUnsupportedField)).map((w) => w.ns), [
-            fixture.secondary,
-            'third',
-          ]);
-          expect(find.text('在网页版编辑此项'), findsNWidgets(2));
-          for (final ns in [fixture.secondary, 'third']) {
-            final row = find.byWidgetPredicate((w) => w is SchemaUnsupportedField && w.ns == ns);
-            await tester.ensureVisible(row);
+          if (entry == 'settings-hub') {
+            // One registered client page owns the row even when the island has no budget.
+            final row = find.byType(PluginSettingsTile);
+            expect(row, findsOneWidget);
+            expect(find.byType(SchemaUnsupportedField), findsNothing);
             expect(tester.getRect(row).height, greaterThanOrEqualTo(48));
+            expect(find.text('网页版'), findsOneWidget);
+          } else {
+            // A bundle without a registered component still exposes each fallback namespace.
+            expect(find.byType(SchemaUnsupportedField), findsNWidgets(2));
+            expect(tester.widgetList<SchemaUnsupportedField>(find.byType(SchemaUnsupportedField)).map((w) => w.ns), [
+              fixture.secondary,
+              'third',
+            ]);
+            expect(find.text('在网页版编辑此项'), findsNWidgets(2));
+            for (final ns in [fixture.secondary, 'third']) {
+              final row = find.byWidgetPredicate((w) => w is SchemaUnsupportedField && w.ns == ns);
+              await tester.ensureVisible(row);
+              expect(tester.getRect(row).height, greaterThanOrEqualTo(48));
+            }
           }
           expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox());

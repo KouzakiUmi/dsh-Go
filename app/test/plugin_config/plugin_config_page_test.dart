@@ -9,12 +9,16 @@
 import 'dart:async';
 
 import 'package:dsh_app/l10n/l10n.dart';
+import 'package:dsh_app/plugins/seams/seams.dart';
+
 import 'plugin_config_memory.dart';
+
 import 'package:dsh_app/state/plugin_config/plugin_config_state.dart';
 import 'package:dsh_app/state/plugins_state.dart' show installedPluginsProvider;
 import 'package:dsh_app/ui/engine_settings/engine_settings_hub.dart';
 import 'package:dsh_app/ui/plugins/config/plugin_config_page.dart';
 import 'package:dsh_app/ui/plugins/plugin_detail_sheet.dart';
+import 'package:dsh_app/ui/plugins/seats/plugin_settings_tiles.dart';
 import 'package:dsh_app/ui/plugins/seats/seat_links.dart' show seatWebOpenerProvider;
 import 'package:dsh_app/ui/web/web_target.dart';
 import 'package:dsh_client/dsh_client.dart';
@@ -266,9 +270,8 @@ void main() {
       Builder(
         builder: (context) => Center(
           child: TextButton(
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const PluginConfigPage(ns: 'speech-to-text-sensevoice')),
-            ),
+            onPressed: () => Navigator.of(context)
+                .push(MaterialPageRoute<void>(builder: (_) => const PluginConfigPage(ns: 'speech-to-text-sensevoice'))),
             child: const Text('open'),
           ),
         ),
@@ -325,6 +328,147 @@ void main() {
       await openSheet(tester, sampleConfigApi(), 3);
       expect(find.text('时钟'), findsWidgets);
       expect(find.text('设置'), findsNothing);
+    });
+
+    for (final slot in [Slots.settingsSection, Slots.generalItem, Slots.bundleConfig, Slots.rowConfig]) {
+      testWidgets('能力 opens the registered $slot component before a same-package Config', (tester) async {
+        const package = '@acme/dsh-weather';
+        final cell = switch (slot) {
+          Slots.rowConfig => '$package#weather',
+          Slots.bundleConfig => package,
+          _ => 'weather',
+        };
+        final component = SlotOccupant(slot: slot, package: package, cell: cell, label: 'Weather dashboard');
+        // The package can register another settings cell and also expose Config on its bundle card.
+        final sibling = SlotOccupant(
+          slot: slot,
+          package: package,
+          cell: slot == Slots.rowConfig ? '$package#secondary' : 'secondary',
+          label: 'Weather details',
+        );
+        final lower = SlotOccupant(
+          slot: Slots.bundleConfig,
+          package: package,
+          cell: package,
+          label: 'Bundle duplicate',
+        );
+        final inventory = SeatInventory(
+          tier: ClientInventoryTier.bridge,
+          routeGuard: true,
+          webReachable: true,
+          packages: const {
+            package: PluginClientInfo(
+              package: package,
+              hasClient: true,
+              installed: true,
+              enabled: true,
+              configNamespaces: ['weather'],
+            ),
+          },
+          occupancy: {
+            slot: [component, sibling],
+            if (slot == Slots.settingsSection || slot == Slots.generalItem) Slots.bundleConfig: [lower],
+          },
+        );
+        await pumpPage(
+          tester,
+          Consumer(
+            builder: (context, ref, _) => Scaffold(body: ListView(children: pluginSettingsTiles(ref))),
+          ),
+          overrides: [
+            ...configOverrides(sampleConfigApi()),
+            seatInventoryProvider.overrideWith((ref) => inventory),
+            islandBudgetProvider.overrideWithValue(const OpenIslandBudget()),
+            seatRenderersProvider.overrideWithValue(
+              SeatRenderers(
+                island: (context, spec, items, fallback) => Text('${spec.package}/${spec.slot}/${spec.cell}'),
+              ),
+            ),
+          ],
+        );
+        expect(find.text('天气'), findsNothing);
+        expect(find.text('Bundle duplicate'), findsNothing);
+        expect(find.text('Weather details'), findsOneWidget);
+        await tester.tap(find.text('Weather dashboard'));
+        await flush(tester);
+        expect(find.text('$package/$slot/$cell'), findsOneWidget);
+        expect(find.text('$package/$slot/secondary'), findsNothing);
+        expect(find.byType(PluginConfigPage), findsNothing);
+      });
+    }
+
+    for (final slot in [Slots.settingsSection, Slots.generalItem]) {
+      testWidgets('能力 opens a live native form when the registered $slot cannot reach DSH Web', (tester) async {
+        const package = '@acme/dsh-weather';
+        final inventory = SeatInventory(
+          tier: ClientInventoryTier.bridge,
+          webReachable: false,
+          packages: const {
+            package: PluginClientInfo(
+              package: package,
+              installed: true,
+              hasClient: true,
+              configNamespaces: ['weather'],
+            ),
+          },
+          occupancy: {
+            slot: [SlotOccupant(slot: slot, package: package, cell: 'weather', label: 'Weather dashboard')],
+          },
+        );
+        await pumpPage(
+          tester,
+          Consumer(
+            builder: (context, ref, _) => Scaffold(body: ListView(children: pluginSettingsTiles(ref))),
+          ),
+          overrides: [...configOverrides(sampleConfigApi()..writable = false), seatInventoryProvider.overrideWith((ref) => inventory)],
+        );
+        // The section adapter can draw this namespace directly. A general
+        // item has no schema adapter, so the hub offers the host Config row.
+        final row = find.text(slot == Slots.settingsSection ? 'Weather dashboard' : '天气');
+        expect(row, findsOneWidget);
+        await tester.tap(row);
+        await flush(tester);
+        expect(find.byType(PluginConfigPage), findsOneWidget);
+        expect(find.text('城市'), findsOneWidget);
+        expect(find.text('引擎设置是只读的，这里只能查看'), findsOneWidget);
+      });
+    }
+
+    testWidgets('能力 waits for the first registry read before listing a Config-only plugin', (tester) async {
+      final registry = Completer<BridgeInventory?>();
+      await pumpPage(
+        tester,
+        Consumer(
+          builder: (context, ref, _) => Scaffold(body: ListView(children: pluginSettingsTiles(ref))),
+        ),
+        overrides: [
+          ...configOverrides(sampleConfigApi()),
+          bridgeInventoryProvider.overrideWith((ref) => registry.future),
+        ],
+      );
+      expect(find.text('天气'), findsNothing);
+      registry.complete(null); // A legacy host with no client registry.
+      await flush(tester);
+      expect(find.text('天气'), findsOneWidget);
+      expect(find.text('配置'), findsOneWidget);
+    });
+
+    testWidgets('能力 opens the market plugin Config even without a live settings namespace or WebView', (tester) async {
+      await pumpConfigPage(
+        tester,
+        Consumer(
+          builder: (context, ref, _) {
+            return Scaffold(body: ListView(children: pluginSettingsTiles(ref)));
+          },
+        ),
+        sampleConfigApi(),
+      );
+      expect(find.text('天气'), findsOneWidget);
+      expect(find.text('时钟'), findsNothing);
+      await tester.tap(find.text('天气'));
+      await flush(tester);
+      expect(find.byType(PluginConfigPage), findsOneWidget);
+      expect(find.text('城市'), findsOneWidget);
     });
 
     testWidgets('设置 › 引擎参数 › 插件 lists every plugin with settings', (tester) async {

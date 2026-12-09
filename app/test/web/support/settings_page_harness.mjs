@@ -149,6 +149,9 @@ function settingsDialog() {
   )]);
   const content = new El('div', { 'data-slot': 'settings.section' }, [
     new El('h2', {}, [], activeId),
+    ...(s.pluginNav && activeId === s.open.settings ? [
+      new El('nav', {}, [button(s.pluginNav, 'plugin tab', () => {})]),
+    ] : []),
     ...(s.sectionButtons || []).map((label) => button(label, 'in section:' + label, () => {})),
   ]);
   dialogEl ||= new El('div', { 'data-shortcut-modal': 'settings', role: 'dialog' });

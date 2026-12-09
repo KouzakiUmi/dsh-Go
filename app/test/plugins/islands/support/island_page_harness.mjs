@@ -103,7 +103,7 @@ function parseSelector(list) {
       if (!m) throw new Error('selector the model does not know: ' + part);
       const tag = m[1] && m[1] !== '*' ? m[1].toUpperCase() : null;
       const attrs = [];
-      const re = /\[([\w-]+)(?:([\^~]?)="([^"]*)")?\]/g;
+      const re = /\[([\w-]+)(?:([\^~*]?)="([^"]*)")?\]/g;
       let a;
       while ((a = re.exec(m[2] || ''))) attrs.push({ name: a[1], op: a[2] || '', value: a[3] });
       return (el) => {
@@ -113,6 +113,7 @@ function parseSelector(list) {
           if (v === null) return false;
           if (value === undefined) return true;
           if (op === '^') return v.startsWith(value);
+          if (op === '*') return v.includes(value);
           if (op === '~') return v.split(/\s+/).includes(value);
           return v === value;
         });
@@ -333,6 +334,51 @@ if (target === 'plugin-detail') {
   model.shown = () => main.querySelector('[data-plugin-detail]') ? s.package : null;
 }
 
+if (target === 'plugin-config') {
+  const main = outlet('main');
+  const manager = new El('section', s.legacy ? {} : { 'data-plugin-panel': '' });
+  const slotName = s.row ? 'plugins.row.config' : 'plugins.bundle.config';
+  function content(label) {
+    const slot = outlet(slotName);
+    slot.setAttribute('data-plugin', s.drawnPackage || s.package);
+    draw(slot, label);
+    return slot;
+  }
+  function configBody(detail) {
+    const config = new El('section', s.legacy ? {} : { 'data-plugin-config': '' });
+    if (!s.summaryOnly) config.append(content('form'));
+    detail.append(config);
+  }
+  function openBundle() {
+    const detail = new El('div', { 'data-plugin-detail': s.package });
+    manager.clear();
+    manager.append(detail);
+    if (!s.legacy) detail.append(content('summary'));
+    if (!s.row) {
+      configBody(detail);
+      return;
+    }
+    const row = new El('li', { 'data-plugin-row': s.legacy ? s.row : 'entry-id' });
+    const code = new El('code', {}, s.row);
+    const control = button({ class: '_rowOpen_hash' }, 'Configure row', 'row:' + s.row, () => {
+      const rowDetail = new El('div', s.legacy ? {} : { 'data-plugin-row-detail': s.cell });
+      manager.clear();
+      manager.append(rowDetail);
+      if (!s.legacy) rowDetail.append(content('summary'));
+      configBody(rowDetail);
+    });
+    detail.append(row.append(control, code));
+  }
+  const card = new El('li', { 'data-plugin-package': s.package });
+  if (!s.legacy) card.append(button({ 'aria-label': 'Toggle' }, 'Toggle', 'toggle', () => {}));
+  card.append(button({ class: '_cardOpen_hash', 'aria-label': 'View package' }, 'View', 'detail', openBundle));
+  manager.append(card);
+  main.append(manager);
+  body.append(main);
+  windowExtra.__dshAppOpen = () => {};
+  model.shown = () => !!main.querySelector('[data-plugin-config]');
+}
+
 if (target === 'view') {
   const key = 'dsh.conversation.' + session;
   const views = s.views || [];
@@ -461,6 +507,13 @@ if (target === 'settings') {
     const id = sections.find((x) => x.id === activeId)?.id ?? sections[0]?.id;
     if (slot.firstElementChild?.model === id) return;
     const box = draw(slot, id);
+    if (s.drawnPackage && id === s.cell) {
+      box.setAttribute('data-slot-item', '');
+      box.setAttribute('data-plugin', s.drawnPackage);
+    }
+    if (s.pluginNav && id === s.cell) {
+      box.append(new El('nav').append(button({}, s.pluginNav, 'plugin tab', () => {})));
+    }
     // Controls inside the section drawn (a general item's own buttons).
     for (const text of s.sectionButtons || []) box.append(button({}, text, 'in section:' + text, () => {}));
   }
@@ -698,6 +751,7 @@ const configs = {
   overlay: { slot: 'shell.overlay', stretch: 'none', mode: 'overlay', target: {} },
   footer: { slot: 'sidebar.footer.action', stretch: 'parent', target: { web: { sidebar: true }, then: { sidebar: true } } },
   'settings-plugin': { slot: 'settings.plugins.tab', stretch: 'parent', target: { web: { settings: 'plugins' }, then: { settingsPlugin: s.cell } } },
+  'plugin-config': { slot: s.row ? 'plugins.row.config' : 'plugins.bundle.config', stretch: 'scroller', target: { web: { panel: 'plugins' }, then: { plugin: s.package, row: s.row } } },
   'plugin-detail': { slot: 'plugins.detail.section', stretch: 'scroller', target: { web: { panel: 'plugins' }, then: { plugin: s.package } } },
 };
 window.__dshGoIsland.init({

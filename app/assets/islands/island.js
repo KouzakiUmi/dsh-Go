@@ -279,6 +279,26 @@
   var RIGHT_TAB = 'data-sidebar-right-tab';
 
   function ownTab(outlet, slot) {
+    var cfg = st.cfg;
+    if (cfg && cfg.slot === slot && slot === 'settings.section') {
+      var dialog = document.querySelector('[data-shortcut-modal="settings"]');
+      if (!dialog || !dialog.contains(outlet)) return false;
+      var item = outlet.firstElementChild;
+      var module = item && item.hasAttribute('data-slot-item') && item.getAttribute('data-plugin');
+      if (module && cfg.package && module !== cfg.package) return false;
+    }
+    if (cfg && cfg.slot === slot && (slot === 'plugins.bundle.config' || slot === 'plugins.row.config')) {
+      var manager = document.querySelector('[data-slot="main"] [data-plugin-panel]');
+      if (manager) {
+        // The manager paints the same slot in summaries. Only its detail body receives view:page.
+        var attr = slot === 'plugins.row.config' ? 'data-plugin-row-detail' : 'data-plugin-detail';
+        var detail = outlet.closest('[' + attr + ']');
+        var form = outlet.closest('[data-plugin-config]');
+        if (!detail || !form || !manager.contains(detail) || !detail.contains(form) || detail.getAttribute(attr) !== cfg.cell) return false;
+      }
+      var owner = outlet.getAttribute('data-plugin');
+      if (owner && cfg.package && owner !== cfg.package) return false;
+    }
     if (slot === 'settings.plugins.tab' && st.settingsPanel) {
       var panel = document.getElementById(st.settingsPanel);
       return !!panel && !panel.hasAttribute('hidden') && panel.contains(outlet);
@@ -726,6 +746,23 @@
     return document.querySelector('[data-slot="main"]');
   }
 
+  // SettingsRoot owns the navigation rail. A selected section can add its own nav.
+  function settingsRows(dialog) {
+    var rail = Array.prototype.find.call(dialog.children, function (child) { return child.tagName === 'NAV'; }) ||
+      Array.prototype.find.call(dialog.querySelectorAll('nav'), function (nav) {
+        for (var parent = nav.parentElement; parent !== dialog; parent = parent.parentElement) {
+          if (parent.hasAttribute('data-slot')) return false;
+        }
+        return true;
+      });
+    return rail ? Array.prototype.filter.call(rail.querySelectorAll('button'), function (button) {
+      for (var parent = button.parentElement; parent !== rail; parent = parent.parentElement) {
+        if (parent.tagName === 'BUTTON' || parent.tagName === 'NAV' || parent.hasAttribute('data-slot')) return false;
+      }
+      return true;
+    }) : [];
+  }
+
   // A plugin's settings section (rc.4): the settings dialog's one `nav` lists the
   // sections as buttons by their label, with no id; the active one is
   // aria-current and `settings.section` draws it (the first section until
@@ -750,10 +787,19 @@
     if (namedElsewhere('settings.section', names)) return miss('section', 'another section by its name');
     var dialog = await waitFor(function () { return document.querySelector('[data-shortcut-modal="settings"]'); }, 2000);
     if (!dialog) return miss('section', 'no settings');
-    var nav = await onlyByName(dialog, 'nav button', names, 1500);
-    if (nav === 'two') return miss('section', 'two by its name');
-    if (!nav) return miss('section', 'none by its name');
-    return pressUntilCurrent('section', nav, function () { return allByExactName(dialog, 'nav button', names); }, 'settings.section');
+    function matchingRows() {
+      return settingsRows(dialog).filter(function (button) {
+        var label = button.lastElementChild || button;
+        return names.indexOf(button.getAttribute('aria-label') || text(label)) >= 0;
+      });
+    }
+    var rows = await waitFor(function () {
+      var matches = matchingRows();
+      return matches.length ? matches : null;
+    }, 1500);
+    if (!rows) return miss('section', 'none by its name');
+    if (rows.length !== 1) return miss('section', 'two by its name');
+    return pressUntilCurrent('section', rows[0], matchingRows, 'settings.section');
   }
 
   // Presses [control] (unless it is current already) and waits for the page
@@ -820,19 +866,40 @@
     }, 3500);
     if (!card) return false;
     if (!card.matches(detail)) {
-      var open = card.querySelector('button[aria-label]') || card.querySelector('button');
+      var open = card.closest('[data-plugin-panel]')
+        ? card.querySelector('button[class*="_cardOpen"]')
+        : card.querySelector('button[aria-label]') || card.querySelector('button');
       if (!open) return false;
       open.click();
       if (!(await waitFor(function () { return document.querySelector(detail); }, 3000))) return false;
     }
     if (!row) return true;
-    var rowEl = await waitFor(function () {
-      return document.querySelector(detail + ' [data-plugin-row="' + cssEscape(row) + '"]');
+    var page = document.querySelector(detail);
+    if (!page) return false;
+    var manager = page.closest('[data-plugin-panel]');
+    var configure = await waitFor(function () {
+      var rows = page.querySelectorAll('[data-plugin-row]');
+      for (var i = 0; i < rows.length; i++) {
+        var entry = rows[i];
+        if (!manager) {
+          if (entry.getAttribute('data-plugin-row') === row) {
+            return entry.matches('button,a') ? entry : (entry.querySelector('button,a') || entry);
+          }
+          continue;
+        }
+        // The row attribute may be its entryId. Its configure button title or code carries the rowId.
+        var control = entry.querySelector('button[class*="_rowOpen"]');
+        if (!control) continue;
+        if (entry.getAttribute('data-plugin-row') === row || namesOf(control).indexOf(row) >= 0 ||
+            Array.prototype.some.call(entry.querySelectorAll('code'), function (id) { return text(id) === row; })) return control;
+      }
+      return null;
     }, 3000);
-    if (!rowEl) return false;
-    var hit = rowEl.matches('button,a') ? rowEl : (rowEl.querySelector('button,a') || rowEl);
-    hit.click();
-    return true;
+    if (!configure) return false;
+    configure.click();
+    if (!manager) return true;
+    var rowDetail = '[data-plugin-row-detail="' + cssEscape(pkg + '#' + row) + '"]';
+    return !!(await waitFor(function () { return manager.querySelector(rowDetail); }, 2500));
   }
 
   // A sidebar panel (`main`, rc.4): its row in the sidebar's panel list (the
